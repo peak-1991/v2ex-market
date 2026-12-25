@@ -7,7 +7,23 @@ import { getV2exRuntime } from "@/lib/v2ex-wallets/runtime";
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
-export async function GET() {
+function safeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let mismatch = 0;
+  for (let index = 0; index < a.length; index += 1) {
+    mismatch |= a.charCodeAt(index) ^ b.charCodeAt(index);
+  }
+  return mismatch === 0;
+}
+
+function allowErrorDetail(request: Request): boolean {
+  if (process.env.NODE_ENV !== "production") return true;
+  const secret = process.env.V2EX_CRAWL_SECRET?.trim();
+  const provided = request.headers.get("x-crawl-secret")?.trim() ?? "";
+  return Boolean(secret && provided && safeEqual(provided, secret));
+}
+
+export async function GET(request: Request) {
   try {
     const rawSnapshot = await getMarketSnapshot();
     const { db, waitUntil } = await getV2exRuntime();
@@ -45,7 +61,7 @@ export async function GET() {
         code: known ? error.code : "INTERNAL_ERROR",
         message: "行情数据暂时不可用，请稍后重试。",
         detail:
-          process.env.NODE_ENV !== "production"
+          allowErrorDetail(request)
             ? known
               ? error.details.join(" | ")
               : String(error)

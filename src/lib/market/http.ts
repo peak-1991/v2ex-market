@@ -37,11 +37,24 @@ export function shortError(error: unknown, maxLength = 96): string {
   return errorMessage(error).replace(/\s+/g, " ").trim().slice(0, maxLength);
 }
 
+function causeDetail(error: unknown): string {
+  if (!(error instanceof Error)) return "";
+  const cause = (error as Error & { cause?: unknown }).cause;
+  if (cause instanceof Error && cause.message && cause.message !== error.message) {
+    return `：${cause.message}`;
+  }
+  if (typeof cause === "string" && cause && cause !== error.message) return `：${cause}`;
+  return "";
+}
+
 export interface FetchJsonOptions {
   provider: ProviderId;
   headers?: Record<string, string>;
   timeoutMs?: number;
 }
+
+const DEFAULT_USER_AGENT =
+  "v2ex-market-dashboard/1.0 (+https://github.com/peak-1991/v2ex-market)";
 
 /**
  * Server-side JSON fetch with a hard timeout and normalized provider errors.
@@ -57,6 +70,7 @@ export async function fetchJson<T>(url: string, options: FetchJsonOptions): Prom
       method: "GET",
       headers: {
         accept: "application/json",
+        "user-agent": DEFAULT_USER_AGENT,
         ...options.headers,
       },
       signal: controller.signal,
@@ -93,7 +107,9 @@ export async function fetchJson<T>(url: string, options: FetchJsonOptions): Prom
     const aborted = controller.signal.aborted;
     throw new ProviderError(
       options.provider,
-      aborted ? `${options.provider} 请求超时` : `${options.provider} 网络请求失败`,
+      aborted
+        ? `${options.provider} 请求超时`
+        : `${options.provider} 网络请求失败${causeDetail(error)}`,
       { cause: error },
     );
   } finally {
