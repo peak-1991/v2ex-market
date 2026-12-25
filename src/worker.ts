@@ -31,9 +31,21 @@ export default {
     ctx: ExecutionContextLike,
   ): void {
     ctx.waitUntil(
-      runScheduledMarketJob(env).catch((error: unknown) => {
-        console.error("[market] cron job failed", error);
-      }),
+      runScheduledMarketJob(env)
+        .then((result) => {
+          console.log(
+            "[market] cron tick",
+            JSON.stringify({
+              scanned: result.sync?.scannedThisRun ?? null,
+              syncFailed: result.sync === null,
+              snapshotsAsOf: result.snapshots?.asOf ?? null,
+              crawlRan: result.crawl?.ran ?? null,
+            }),
+          );
+        })
+        .catch((error: unknown) => {
+          console.error("[market] cron job failed", error);
+        }),
     );
   },
 };

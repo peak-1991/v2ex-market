@@ -290,7 +290,7 @@
 
 - **三个区间**（`src/lib/market/config.ts` 的 `LEADERBOARD_RANGES`）：`24h` 近 24 小时、`7d` 近 7 天、`30d` 近 1 个月，全部 `daily: true`；`180d` / `365d` 已移除，解析时按非法值回退到 `24h`。
 - **按天累计**（`migrations/0005_market_leaderboard_daily_stats.sql`）：`market_leaderboard_daily_stats(pool_address, day_start, wallet_address, buy_volume_sol, sell_volume_sol, buy_count, sell_count, first_trade_at, last_trade_at, PRIMARY KEY(pool_address, day_start, wallet_address))`，按 `(pool_address, day_start)` 建索引。`insertTradeScans` 新增成交后只重算受影响的 UTC 日（通常 1 天，幂等 `DELETE` + `INSERT ... SELECT`）；迁移 `0005` 会从已有 `market_pool_trade_scans` 回填最近 31 天的日聚合。
-- **数据保留与清理**：`TRADE_RETENTION_SECONDS = 31 天`（覆盖 30 天窗口 + 1 天缓冲）。每轮 cron 同步开始时清理：非成交标记 `24h + 1h` 前、原始成交与每日聚合 `31 天` 前；迁移 `0005` 同时删除 `range_key` 不在 `24h/7d/30d` 的旧快照以及超出 31 天的原始成交 / 日聚合。D1 不再保留半年 / 一年的过时数据。
+- **数据保留与清理**：`TRADE_RETENTION_SECONDS = 31 天`（覆盖 30 天窗口 + 1 天缓冲）。每轮 cron 同步开始时清理：非成交标记 `24h + 1h` 前、原始成交与每日聚合 `31 天` 前、快照表中 `range_key` 不在 `24h/7d/30d` 的旧行；迁移 `0005` 同时删除 `range_key` 不在 `24h/7d/30d` 的旧快照以及超出 31 天的原始成交 / 日聚合。D1 不再保留半年 / 一年的过时数据。
 - **08:00 边界**：北京时间固定 UTC+8 无夏令时，08:00 恰好等于 **00:00 UTC**，所以 `dailySnapshotBoundarySec(nowMs)` 就是当前 UTC 零点（`Math.floor(sec / 86400) * 86400`）。快照的 `as_of` 即该 UTC 零点的 ISO 字符串（页面上按北京时间显示为当天 08:00）。快照窗口取 UTC 日桶 `[asOf - windowSeconds, asOf)`（`block_time ∈ [asOf - 窗口, asOf)`）。
 - **快照表**（`migrations/0004_market_leaderboard_snapshots.sql`）：`market_leaderboard_snapshots(pool_address, range_key, as_of, computed_at, payload, PRIMARY KEY(pool_address, range_key))`，每个主池 + 区间只保留最新一份快照。
 - **快照内容与计价**：`payload` 是 `Leaderboard` JSON，金额以 **SOL 计价**；`buildLeaderboardFromTotals` 从日聚合汇总出的钱包总量构建三榜（Top 10、笔数、钱包数、覆盖时段固定在边界时刻）。读取时按**当前 SOL/USD** 统一缩放为 USD——排序完全不变（同一系数），金额与页面其他部分一样跟随行情。

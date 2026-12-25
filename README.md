@@ -112,7 +112,7 @@ npm run dev:mock
 
 1. 调用 `getSignaturesForAddress(主池地址, { limit: 1000 })` 列出主池近期签名，按 `blockTime` 过滤到近 24 小时，与 D1 中已扫描的签名比对，只处理新增部分（失败交易 / 无区块时间的签名也按规则跳过）。
 2. 对最新的至多 `SOLANA_RPC_BATCH_SIZE`（默认 25）个新签名调用 `getTransaction`（`encoding: "json"`、`maxSupportedTransactionVersion: 1`、`commitment: "finalized"`，并发 4），解析交易前后余额中**由主池拥有的** V2EX / WSOL 代币账户变化；RPC 尚未索引到交易的签名不落库，下次重试。
-3. 结果批量写入 `market_pool_trade_scans`（每 10 行一条 `INSERT OR IGNORE`，远低于 D1 100 个绑定参数上限），然后**只重算这批成交涉及的 UTC 日**（通常 1 天）的 `market_leaderboard_daily_stats` 钱包聚合（幂等 `DELETE` + `INSERT ... SELECT`）。每轮同步开始时会清理过时数据：非成交标记 `24 小时 + 1 小时` 前、原始成交与每日聚合 `31 天` 前；未完成部分在后续 cron 同步中继续回填。
+3. 结果批量写入 `market_pool_trade_scans`（每 10 行一条 `INSERT OR IGNORE`，远低于 D1 100 个绑定参数上限），然后**只重算这批成交涉及的 UTC 日**（通常 1 天）的 `market_leaderboard_daily_stats` 钱包聚合（幂等 `DELETE` + `INSERT ... SELECT`）。每轮同步开始时会清理过时数据：非成交标记 `24 小时 + 1 小时` 前、原始成交与每日聚合 `31 天` 前、快照表中不在 `24h / 7d / 30d` 的旧区间行；未完成部分在后续 cron 同步中继续回填。
 4. 同步失败只写日志并返回 `null`（RPC 节点进入冷却），不影响接口响应、快照结算或其他 cron 步骤；下一轮 5 分钟后重试。
 
 ### 龙虎榜日期区间与每日 08:00 快照
@@ -223,7 +223,7 @@ Cloudflare 免费额度（截至 2026-12 文档）：D1 **500 万 rows read/天�
 - **批量入队**：发现页的用户名用多行 `INSERT OR IGNORE`（每 15 行一条，75 个绑定参数 < 100）写入，替代逐条写入；已存在的用户名 0 行写入。
 - **复查用索引**：`migrations/0002_v2ex_wallet_recheck_index.sql` 为 `(status, checked_at)` 建索引，每批只扫描到期的 `unbound` / `bound` 行，不再全表扫描历史用户。
 - **写入只发生在真实变化时**：每检查一个用户最多写 1 条队列状态（`markMemberChecked`）+ 绑定时的 1 条映射（`upsertBoundWallet`），换绑 / 解绑才多一条删除。
-- **链上成交后台增量同步、限量回填**：由 Workers Cron 每 5 分钟触发一轮（`src/worker.ts` → `scheduled`），不依赖访问；每轮只发 1 次 `getSignaturesForAddress` + 最多 `SOLANA_RPC_BATCH_SIZE`（默认 25）笔新交易的 `getTransaction`（无新签名时不拉交易详情），结果写入 D1 的 `market_pool_trade_scans`（每 10 行一条 `INSERT OR IGNORE`，90 个绑定参数 < 100），随后只重建受影响 UTC 日的 `market_leaderboard_daily_stats`（`DELETE` + `INSERT ... SELECT`，2 条查询）。每轮开始时清理过时数据：非成交标记 24 小时 + 1 小时前、原始成交与每日聚合 31 天前（3 条 `DELETE`）。请求路径（含 SSR）不调用任何 Solana RPC，429 / 5xx 上游与 RPC 节点都会进入冷却，冷却期内不重复请求。
+- **链上成交后台增量同步、限量回填**：由 Workers Cron 每 5 分钟触发一轮（`src/worker.ts` → `scheduled`），不依赖访问；每轮只发 1 次 `getSignaturesForAddress` + 最多 `SOLANA_RPC_BATCH_SIZE`（默认 25）笔新交易的 `getTransaction`（无新签名时不拉交易详情），结果写入 D1 的 `market_pool_trade_scans`（每 10 行一条 `INSERT OR IGNORE`，90 个绑定参数 < 100），随后只重建受影响 UTC 日的 `market_leaderboard_daily_stats`（`DELETE` + `INSERT ... SELECT`，2 条查询）。每轮开始时清理过时数据：非成交标记 24 小时 + 1 小时前、原始成交与每日聚合 31 天前、快照表中已移除区间的旧行（4 条 `DELETE`）。请求路径（含 SSR）不调用任何 Solana RPC，429 / 5xx 上游与 RPC 节点都会进入冷却，冷却期内不重复请求。
 - **每日快照按天累加结算**：Cron 每次运行都会检查当前 08:00 边界的快照；若缺失，按区间分别从 `market_leaderboard_daily_stats` 汇总对应日桶（24h = 1 天、7d = 7 天、30d = 30 天的聚合行，不读取原始逐笔成交），写 ≤3 行快照（`UPSERT`）。每个 isolate 每 5 分钟最多读一次快照（≤3 行），当天后续请求不再重算，也不请求任何外部接口。
 
 按默认节奏估算（Cron 每 5 分钟一轮，288 轮/天；V2EX 爬取每轮最多 1 批、每批 3 个主页，仍受 D1 `last_run_at` 的 3 分钟最小间隔约束）：
@@ -232,7 +232,7 @@ Cloudflare 免费额度（截至 2026-12 文档）：D1 **500 万 rows read/天�
 | --- | --- | --- |
 | D1 rows written | 爬取每批约 4–8 行，约 1,000–2,500 行/天；链上同步每个新签名 1 行（含非成交），日聚合按受影响日的钱包数写入（通常数十到数百行/天），清理旧记录同样按行计；每日快照 ≤3 行/天/池 | 通常 < 5%（上限 100,000/天） |
 | D1 rows read | 爬取每批约 10–20 条查询（队列 + 3 行候选）；用户名匹配每 5 分钟 ≤30 行；链上同步每轮 1 条已扫描签名查询（24h 窗口内签名，通常数十到数百行）+ 重建受影响日时只读该日成交；快照检查每轮 ≤3 行，每日结算按区间读日聚合行（24h/7d/30d 共 38 个 UTC 日桶 × 钱包数，通常几十到几百行），不再扫描 365 天原始成交 | 通常 < 5%（上限 5,000,000/天） |
-| D1 查询/调用 | 请求读取快照约 1–2 条（命中 isolate 缓存时 0 条），每日结算首次另加 3 条日聚合查询 + 1 条最早记录查询 + ≤3 条 `UPSERT`；链上同步每轮约 5–10 条（已扫描签名 + 0–3 条批量写入 + 1–2 个受影响日重建 + 3 条清理）；爬取普通批次约 10–15 条，发现批次约 25–30 条 | 远低于单次 1,000 条上限 |
+| D1 查询/调用 | 请求读取快照约 1–2 条（命中 isolate 缓存时 0 条），每日结算首次另加 3 条日聚合查询 + 1 条最早记录查询 + ≤3 条 `UPSERT`；链上同步每轮约 6–11 条（已扫描签名 + 0–3 条批量写入 + 1–2 个受影响日重建 + 4 条清理）；爬取普通批次约 10–15 条，发现批次约 25–30 条 | 远低于单次 1,000 条上限 |
 | Workers 请求 | Workers Free 每天 100,000 次请求；Cron 触发 288 次/天。其余为用户访问：客户端每 30 秒轮询 `/api/market`（120 次/小时/标签页），页面 SSR 每次 1 次，切换区间各 1 次 | Cron 仅占 0.3%，剩余额度约 34 个标签页挂满 24 小时 |
 | 子请求/调用 | 行情最多 6 次（正常 Jupiter 2 次；全部降级时另含 GeckoTerminal 1 + Kraken / Coinbase 1–2 + CoinPaprika 每 5 分钟 1 次）；Cron 单轮：链上同步最多 1 次签名列表 + 25 笔新交易，加爬取批次最多 4 次（1 次 API 发现 + 3 个主页），合计 ≤30 次/轮 | 低于免费 50 次/调用上限 |
 

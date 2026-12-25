@@ -321,6 +321,14 @@ export async function pruneTradeScans(
     )
     .bind(pool, options.tradeBeforeSec)
     .run();
+  // Belt and suspenders: only the three supported windows may remain in D1.
+  await db
+    .prepare(
+      `DELETE FROM market_leaderboard_snapshots
+       WHERE pool_address = ?1 AND range_key NOT IN ('24h', '7d', '30d')`,
+    )
+    .bind(pool)
+    .run();
 }
 
 /** Earliest retained block time for the pool (any row type), or null. */

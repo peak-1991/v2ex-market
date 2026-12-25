@@ -326,6 +326,14 @@ describe("syncPoolTrades", () => {
 
     const state = baseState();
     state.signatures = [];
+    await database
+      .prepare(
+        `INSERT INTO market_leaderboard_snapshots
+           (pool_address, range_key, as_of, computed_at, payload)
+         VALUES (?1, '180d', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z', '{}')`,
+      )
+      .bind(POOL)
+      .run();
     await syncPoolTrades(database, POOL, MINT, {
       nowMs: NOW_MS,
       rpcUrls: [RPC_URL],
@@ -348,6 +356,13 @@ describe("syncPoolTrades", () => {
     expect(dailyRows).toEqual([
       { wallet_address: WALLET_A, buy_volume_sol: 2, sell_volume_sol: 0 },
     ]);
+
+    // Removed windows are pruned from the snapshot table too.
+    const { results: oldSnapshots } = await database
+      .prepare("SELECT range_key FROM market_leaderboard_snapshots WHERE pool_address = ?1")
+      .bind(POOL)
+      .all<{ range_key: string }>();
+    expect(oldSnapshots).toEqual([]);
   });
 
   it("flags truncation when the signature list hits the RPC limit", async () => {
