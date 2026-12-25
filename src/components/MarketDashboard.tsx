@@ -383,7 +383,7 @@ function PageFooter({ snapshot }: { snapshot: MarketSnapshot | null }) {
       <p>
         {sources.length > 0
           ? `本次数据来源：${sources.join(" · ")}。`
-          : "数据来源：GeckoTerminal（主池成交与龙虎榜）、DexScreener（代币价格、24h 涨跌与市值）、Kraken / Coinbase（SOL 价格）、CoinGecko（SOL 24h 涨跌与市值）。"}
+          : "数据来源：Solana 公共 RPC（主池链上逐笔成交，GeckoTerminal 兜底）、DexScreener（代币价格、24h 涨跌与市值）、Kraken / Coinbase（SOL 价格）、CoinGecko（SOL 24h 涨跌与市值）。"}
         龙虎榜统计主池近 24 小时成交并按交易钱包地址聚合；价格与榜单每 30 秒刷新，SOL 24h 涨跌与市值约每 5 分钟更新，时间均为北京时间（UTC+8）。
       </p>
       <p>本页面不提供投资建议，数字资产价格波动较大，请自行研究并注意风险。</p>
@@ -908,11 +908,21 @@ export function MarketDashboard({
                     <dl className="detail-list">
                       <div>
                         <dt>数据来源</dt>
-                        <dd>GeckoTerminal · {token.primaryPool.dex} 主池逐笔成交</dd>
+                        <dd>
+                          {leaderboard?.source === "solana-rpc"
+                            ? `Solana 公共 RPC · ${token.primaryPool.dex} 主池链上逐笔成交`
+                            : leaderboard?.source === "mock"
+                              ? `演示数据 · ${token.primaryPool.dex} 主池逐笔成交`
+                              : `GeckoTerminal · ${token.primaryPool.dex} 主池逐笔成交`}
+                        </dd>
                       </div>
                       <div>
                         <dt>钱包识别</dt>
-                        <dd>成交记录的 tx_from_address 地址</dd>
+                        <dd>
+                          {leaderboard?.source === "solana-rpc"
+                            ? "成交交易的签名钱包（fee payer）地址"
+                            : "成交记录的 tx_from_address 地址"}
+                        </dd>
                       </div>
                       <div>
                         <dt>交易量榜</dt>
@@ -928,7 +938,11 @@ export function MarketDashboard({
                       </div>
                       <div>
                         <dt>统计窗口</dt>
-                        <dd>近 24 小时（上游最多返回 300 笔）</dd>
+                        <dd>
+                          {leaderboard?.source === "solana-rpc"
+                            ? "近 24 小时（链上逐笔同步）"
+                            : "近 24 小时（上游最多返回 300 笔）"}
+                        </dd>
                       </div>
                       <div>
                         <dt>主池地址</dt>

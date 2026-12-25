@@ -11,8 +11,8 @@ export default async function HomePage() {
   let initialError: string | null = null;
 
   try {
-    const snapshot = await getMarketSnapshot();
     const { db } = await getV2exRuntime();
+    const snapshot = await getMarketSnapshot({ db });
     initialSnapshot = await enrichSnapshotWithV2exUsernames(snapshot, db);
   } catch (error) {
     // The client dashboard retries on mount, so a cold upstream failure should

@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { D1DatabaseLike } from "../v2ex-wallets/d1";
 import { clearMarketCache } from "./cache";
+import type { ScannedPoolTrade } from "./trade-store";
 import { ProviderError } from "./http";
 import type { RawTrade } from "./geckoterminal";
 import type { SolanaSpotPrice, TokenOverview } from "./types";
@@ -13,6 +15,11 @@ vi.mock("./geckoterminal", async (importOriginal) => {
   return { ...actual, fetchGtPoolOverview: vi.fn(), fetchGtTrades: vi.fn() };
 });
 
+vi.mock("./chain-leaderboard", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./chain-leaderboard")>();
+  return { ...actual, loadChainTrades: vi.fn() };
+});
+
 vi.mock("./solana", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./solana")>();
   return {
@@ -23,6 +30,7 @@ vi.mock("./solana", async (importOriginal) => {
   };
 });
 
+import { loadChainTrades } from "./chain-leaderboard";
 import { fetchDexScreenerOverview } from "./dexscreener";
 import { fetchGtPoolOverview, fetchGtTrades } from "./geckoterminal";
 import { getMarketSnapshot, MarketDataError } from "./service";
@@ -106,6 +114,7 @@ beforeEach(() => {
   vi.mocked(fetchDexScreenerOverview).mockReset();
   vi.mocked(fetchGtPoolOverview).mockReset();
   vi.mocked(fetchGtTrades).mockReset();
+  vi.mocked(loadChainTrades).mockReset();
   vi.mocked(fetchKrakenSol).mockReset();
   vi.mocked(fetchCoinbaseSol).mockReset();
   vi.mocked(fetchCoinGeckoSolStats).mockReset();
@@ -446,5 +455,156 @@ describe("getMarketSnapshot — cache and mock mode", () => {
     expect(fetchKrakenSol).not.toHaveBeenCalled();
     expect(fetchCoinbaseSol).not.toHaveBeenCalled();
     expect(fetchCoinGeckoSolStats).not.toHaveBeenCalled();
+  });
+});
+
+const FAKE_DB = {} as D1DatabaseLike;
+
+function makeChainTrades(): ScannedPoolTrade[] {
+  return [
+    {
+      signature: "chain-1",
+      blockTime: NOW_SEC - 3600,
+      wallet: WALLET_A,
+      side: "buy",
+      baseAmount: 5000,
+      quoteAmountSol: 10,
+    },
+    {
+      signature: "chain-2",
+      blockTime: NOW_SEC - 7200,
+      wallet: WALLET_B,
+      side: "sell",
+      baseAmount: 2500,
+      quoteAmountSol: 5,
+    },
+  ];
+}
+
+describe("getMarketSnapshot — on-chain leaderboard (D1)", () => {
+  it("uses incremental Solana RPC trades converted with the SOL price when D1 is bound", async () => {
+    setupHappyPath();
+    vi.mocked(loadChainTrades).mockResolvedValue({
+      trades: makeChainTrades(),
+      remaining: 0,
+      truncated: false,
+      syncError: null,
+    });
+
+    const snapshot = await getMarketSnapshot({ nowMs: NOW_MS, db: FAKE_DB });
+
+    expect(snapshot.meta.warnings).toEqual([]);
+    expect(snapshot.meta.sources).toEqual({
+      overview: "dexscreener",
+      solana: "kraken",
+      solanaStats: "coingecko",
+      leaderboard: "solana-rpc",
+    });
+    const board = snapshot.leaderboard;
+    expect(board).not.toBeNull();
+    expect(board?.source).toBe("solana-rpc");
+    expect(board?.tradeCount).toBe(2);
+    expect(board?.walletCount).toBe(2);
+    expect(board?.totalVolumeUsd).toBeCloseTo(918.75, 6);
+    expect(board?.totalBuyVolumeUsd).toBeCloseTo(612.5, 6);
+    expect(board?.totalSellVolumeUsd).toBeCloseTo(306.25, 6);
+    expect(board?.byVolume.map((entry) => entry.address)).toEqual([WALLET_A, WALLET_B]);
+    expect(board?.coverageFrom).toBe(ago(7200));
+    expect(board?.coverageTo).toBe(ago(3600));
+
+    expect(fetchGtTrades).not.toHaveBeenCalled();
+    expect(loadChainTrades).toHaveBeenCalledWith(
+      FAKE_DB,
+      POOL,
+      MINT,
+      expect.objectContaining({ nowMs: NOW_MS }),
+    );
+  });
+
+  it("falls back to GeckoTerminal when the chain sync fails with no cached trades", async () => {
+    setupHappyPath();
+    vi.mocked(loadChainTrades).mockRejectedValue(
+      new ProviderError("solana-rpc", "Solana RPC 请求失败"),
+    );
+
+    const snapshot = await getMarketSnapshot({ nowMs: NOW_MS, db: FAKE_DB });
+
+    expect(snapshot.meta.sources.leaderboard).toBe("geckoterminal");
+    expect(snapshot.leaderboard?.source).toBe("geckoterminal");
+    expect(fetchGtTrades).toHaveBeenCalledTimes(1);
+    expect(
+      snapshot.meta.warnings.some((w) => w.includes("链上 RPC 暂不可用，龙虎榜已切换至 GeckoTerminal")),
+    ).toBe(true);
+  });
+
+  it("serves cached chain trades with a warning when a later RPC sync fails", async () => {
+    setupHappyPath();
+    vi.mocked(loadChainTrades).mockResolvedValue({
+      trades: makeChainTrades(),
+      remaining: 0,
+      truncated: false,
+      syncError: "Solana RPC 请求失败",
+    });
+
+    const snapshot = await getMarketSnapshot({ nowMs: NOW_MS, db: FAKE_DB });
+
+    expect(snapshot.meta.sources.leaderboard).toBe("solana-rpc");
+    expect(snapshot.leaderboard?.tradeCount).toBe(2);
+    expect(
+      snapshot.meta.warnings.some((w) => w.includes("链上 RPC 同步失败，龙虎榜正在使用已缓存的链上成交")),
+    ).toBe(true);
+    expect(fetchGtTrades).not.toHaveBeenCalled();
+  });
+
+  it("warns while the initial backfill is incomplete and when the signature cap is hit", async () => {
+    setupHappyPath();
+    vi.mocked(loadChainTrades).mockResolvedValue({
+      trades: makeChainTrades(),
+      remaining: 3,
+      truncated: true,
+      syncError: null,
+    });
+
+    const snapshot = await getMarketSnapshot({ nowMs: NOW_MS, db: FAKE_DB });
+
+    expect(snapshot.leaderboard?.truncated).toBe(true);
+    expect(snapshot.meta.warnings.some((w) => w.includes("剩余 3 笔待处理"))).toBe(true);
+    expect(snapshot.meta.warnings.some((w) => w.includes("1000 条"))).toBe(true);
+  });
+
+  it("returns an empty on-chain board with a warning when no trades are captured", async () => {
+    setupHappyPath();
+    vi.mocked(loadChainTrades).mockResolvedValue({
+      trades: [],
+      remaining: 0,
+      truncated: false,
+      syncError: null,
+    });
+
+    const snapshot = await getMarketSnapshot({ nowMs: NOW_MS, db: FAKE_DB });
+
+    expect(snapshot.leaderboard).not.toBeNull();
+    expect(snapshot.leaderboard?.walletCount).toBe(0);
+    expect(snapshot.meta.sources.leaderboard).toBe("solana-rpc");
+    expect(snapshot.meta.warnings.some((w) => w.includes("暂无捕获到的主池成交记录"))).toBe(true);
+  });
+
+  it("derives the SOL/USD price from the token overview when SOL spot sources fail", async () => {
+    setupHappyPath();
+    vi.mocked(fetchKrakenSol).mockRejectedValue(new ProviderError("kraken", "kraken down"));
+    vi.mocked(fetchCoinbaseSol).mockRejectedValue(new ProviderError("coinbase", "coinbase down"));
+    vi.mocked(loadChainTrades).mockResolvedValue({
+      trades: makeChainTrades(),
+      remaining: 0,
+      truncated: false,
+      syncError: null,
+    });
+
+    const snapshot = await getMarketSnapshot({ nowMs: NOW_MS, db: FAKE_DB });
+
+    const solFromOverview = 0.0017626 / 0.0000288;
+    expect(snapshot.solana).toBeNull();
+    expect(snapshot.meta.sources.leaderboard).toBe("solana-rpc");
+    expect(snapshot.leaderboard?.totalVolumeUsd).toBeCloseTo(15 * solFromOverview, 6);
   });
 });

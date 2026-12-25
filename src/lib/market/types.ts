@@ -4,6 +4,7 @@ export type ProviderId =
   | "kraken"
   | "coinbase"
   | "coingecko"
+  | "solana-rpc"
   | "mock";
 
 export interface TxnStats {

@@ -2,6 +2,8 @@
 
 > 调研与实测时间：2026-12-25（UTC 03:40–04:45 / 北京时间 11:40–12:45）。
 > 免费公共 API 的额度、字段与访问策略可能随时调整，上线前建议再核对一次。
+>
+> **更新（2026-12-25 晚）**：GeckoTerminal `/trades` 实测约 5 次请求后即返回 429，已不再适合作为主源。龙虎榜主源改为 **Solana 公共 JSON-RPC 直连 + D1 增量缓存**，GeckoTerminal 仅作兜底；第 8 节记录本次追加调研、方案与验证结果。下文第 3–6 节中「GeckoTerminal 为龙虎榜唯一数据源」等描述为首次调研时的历史记录。
 
 ## 1. 目标与约束
 
@@ -33,14 +35,14 @@
 
 | 数据源 | 用途 | 鉴权与免费额度 | 关键端点 | 结论与注意事项 |
 | --- | --- | --- | --- | --- |
-| **GeckoTerminal** | 主池逐笔成交（龙虎榜）、概览兜底 | 无需 Key。公开文档约 10 次/分钟，实测连续 8–10 次快速请求后返回 HTTP 429，**按保守口径对待** | `GET https://api.geckoterminal.com/api/v2/networks/solana/pools/{pool}/trades`；`GET /networks/solana/pools/{pool}`；`GET /networks/solana/tokens/{mint}` | **选为龙虎榜唯一数据源**。`/trades` 返回主池最近 24 小时成交，最多 300 笔，无分页；每条含 `tx_from_address`（交易钱包）、`kind`（buy/sell）、`volume_in_usd`、`block_timestamp`。详见第 4 节 |
+| **GeckoTerminal** | 主池逐笔成交（龙虎榜）、概览兜底 | 无需 Key。公开文档约 10 次/分钟，实测连续 8–10 次快速请求后返回 HTTP 429，**按保守口径对待** | `GET https://api.geckoterminal.com/api/v2/networks/solana/pools/{pool}/trades`；`GET /networks/solana/pools/{pool}`；`GET /networks/solana/tokens/{mint}` | **原选为龙虎榜唯一数据源**；2026-12-25 追加实测约 5 次快速请求后即 429，已降级为兜底数据源（见第 8 节）。`/trades` 返回主池最近 24 小时成交，最多 300 笔，无分页；每条含 `tx_from_address`（交易钱包）、`kind`（buy/sell）、`volume_in_usd`、`block_timestamp`。详见第 4 节 |
 | **DexScreener** | 代币当前价格、24h 涨跌与市值（及流动性、成交额等概览） | 无需 Key。token/pair 端点约 300 次/分钟 | `GET https://api.dexscreener.com/latest/dex/tokens/{mint}` | **选为 $V2EX 价格与 24h 涨跌 / 市值主源**。响应快、字段全（`priceChange.h24`、`marketCap` / `fdv`）；多交易对时按配置主池地址精确匹配 |
 | **Kraken** | SOL/USD 当前价格 | 无需 Key。公开 REST 建议每 IP ≤ 1 次/秒 | `GET https://api.kraken.com/0/public/Ticker?pair=SOLUSD` | **选为 SOL 价格主源**。Ticker 的 `c[0]` 为最新成交价，请求体远小于原来的 721 根小时线 |
 | **Coinbase Exchange** | SOL/USD 兜底价格 | 无需 Key。公共端点约 10 次/秒 | `GET https://api.exchange.coinbase.com/products/SOL-USD/ticker` | **选为 SOL 备用源**。`price` 字段为最新成交价 |
 | **CoinGecko** | SOL 近 24h 涨跌幅与当前市值（补充指标源） | 无需 Key。公共 Simple Price 端点按 IP 限流（约 5–15 次/分钟），响应经 Cloudflare 缓存 `max-age=30, s-maxage=60`；服务端再缓存 5 分钟 | `GET https://api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=usd&include_24hr_change=true&include_market_cap=true` | **选为 SOL 24h 涨跌与市值唯一来源**，与 SOL 现价独立请求、独立降级。返回 `usd_24h_change`、`usd_market_cap` 与 `usd`；失败时仅这两项为 `null` / `—`。5 分钟缓存把调用压到每 isolate ≤ 288 次/天（对比 CoinPaprika 响应头公布的 20,000 次/月配额更宽裕） |
 | OKX DEX API | 链上成交明细备选 | 需 API Key | `GET https://web3.okx.com/api/v6/dex/market/trades?chainIndex=501&tokenContractAddress=...` | 无鉴权实测返回 **HTTP 402**，需要付费/Key 方案，未采用 |
 | Birdeye | 链上成交明细 / 行情 | 需 API Key；免费 Standard 约 30,000 CU/月、1 rps | `https://public-api.birdeye.so` | 未集成。需注册且额度小，可作为后续可选增强 |
-| Solscan / Helius RPC | 用 `getSignaturesForAddress` + `getTransaction` 自建更长窗口 | 公共 RPC 限流紧，逐笔交易需大量请求 | Solana JSON-RPC | 未采用：要覆盖 7 天需抓取数百笔交易，免费 RPC 不适合在 Worker 请求路径里实时聚合 |
+| Solscan / Helius RPC | 用 `getSignaturesForAddress` + `getTransaction` 自建更长窗口 | 公共 RPC 限流紧，逐笔交易需大量请求 | Solana JSON-RPC | **最终采用**：无需 Key 的公共节点 + D1 增量缓存，仅对新增签名拉取交易详情，默认每轮最多 25 笔（见第 8 节） |
 | Jupiter Price API | 现货价格 | 无需 Key（v3 起有变动） | `https://lite-api.jup.ag/price/v3` | 只有现货价，无交易钱包数据，未使用 |
 | v2ex.com / edge.v2ex.com | 绑定钱包用户名发现与主页检查（2026-12-25 新增） | 需 Personal Access Token（API 2.0，600 次/小时/IP）；成员主页无需登录 | `GET /api/v2/nodes/solana/topics`、`/api/v2/topics/latest`、`GET /member/{username}` | **不作为行情数据源**；仅慢速爬取（默认约 60 主页/小时、≤20 次 API/小时），详见 README |
 
@@ -123,21 +125,21 @@
 | $V2EX 当前价格、24h 涨跌与市值 | DexScreener `/tokens/{mint}`（主池精确匹配；`priceChange.h24`、`marketCap` / `fdv`） | GeckoTerminal 主池 + token 元数据 | 整体返回 503，页面显示错误态并自动重试 |
 | SOL 当前价格 | Kraken Ticker | Coinbase Ticker | `solana: null`，SOL 价格卡片提示暂不可用，不影响 V2EX 价格与龙虎榜 |
 | SOL 24h 涨跌与市值 | CoinGecko Simple Price（5 分钟缓存） | 过期缓存兜底（30 分钟内） | 两字段为 `null`，页面显示 `—` 并写入 `meta.warnings`，SOL 现价仍正常展示 |
-| 龙虎榜 | GeckoTerminal 主池 `/trades` | 过期缓存兜底（30 分钟内） | `leaderboard: null`，龙虎榜区域提示暂不可用并支持重试，价格不受影响 |
+| 龙虎榜 | Solana 公共 RPC 增量同步（D1 `market_pool_trade_scans` 缓存） | D1 已缓存成交（RPC 失败时）→ GeckoTerminal 主池 `/trades`（过期缓存 30 分钟内） | `leaderboard: null`，龙虎榜区域提示暂不可用并支持重试，价格不受影响 |
 
 任何降级、缓存过期兜底与截断都会写入 `meta.warnings`，并在页面顶部以提示条展示，不静默掩盖。
 
 ### 5.3 缓存策略
 
-- 进程内（每个 Worker isolate 一份）TTL 缓存：价格类 45 秒，SOL 24h 涨跌与市值 5 分钟，龙虎榜 120 秒；上游失败时可在 30 分钟内继续返回旧值（stale-on-error），并附带提示；并发请求自动合并（in-flight dedupe）。
-- 常规刷新一次完整快照的外部请求数：DexScreener 1 + GeckoTerminal `/trades` 1 + Kraken 1 + CoinGecko 1 = 最多 **4 次**；同一 isolate 内价格 45 秒共享、SOL 统计 5 分钟共享（5 分钟内只实际请求 1 次 CoinGecko，其余刷新仅 3 次外部请求）、龙虎榜 120 秒共享。
+- 进程内（每个 Worker isolate 一份）TTL 缓存：价格类 45 秒，SOL 24h 涨跌与市值 5 分钟，GeckoTerminal 龙虎榜（兜底路径）120 秒；上游失败时可在 30 分钟内继续返回旧值（stale-on-error），并附带提示；并发请求自动合并（in-flight dedupe）。
+- 常规刷新一次完整快照的外部请求数（链上主源）：DexScreener 1 + Kraken 1 + CoinGecko（5 分钟缓存）+ Solana RPC 1 次签名列表 + 新交易详情 0–2 次（首次回填最多 25 笔）；回退 GeckoTerminal 时为 DexScreener 1 + GeckoTerminal `/trades` 1 + Kraken 1 + CoinGecko 1 = 最多 **4 次**。
 - API 响应带 `Cache-Control: public, max-age=0, s-maxage=30, stale-while-revalidate=60`，后续可在 Cloudflare 上为 `/api/market*` 配 Cache Rule 做边缘缓存，进一步降低回源与上游压力。
 
 ## 6. 风险与注意事项
 
-- **免费额度与策略会变**：GeckoTerminal 实测限流偏紧（连续 8–10 次可能 429）；请保留服务端缓存，不要绕过 `/api/market` 让浏览器直连上游。流量增长后优先加 Cloudflare 边缘缓存，其次考虑带 Key 的成交明细源（Birdeye / Solscan Pro）。
-- **只有 24 小时窗口**：`/trades` 不支持分页或更早时间；若需要 7 日/30 日龙虎榜，需要引入持久化存储（KV / D1）定时累积快照，或使用需 Key 的历史成交 API。
-- **最多 300 笔**：成交活跃日可能截断；已通过 `truncated` 与页面提示显式标注。
+- **免费额度与策略会变**：GeckoTerminal 实测限流偏紧（约 5 次快速请求即 429）；请保留服务端缓存，不要绕过 `/api/market` 让浏览器直连上游。流量增长后优先加 Cloudflare 边缘缓存，其次考虑带 Key 的成交明细源（Birdeye / Solscan Pro）。公共 Solana RPC 也可能限流或短暂不可用，已配置多节点故障转移、D1 缓存与 GeckoTerminal 兜底。
+- **只有 24 小时窗口**：主池统计固定为近 24 小时；若需要 7 日/30 日龙虎榜，需要持久化更长历史，或使用需 Key 的历史成交 API。
+- **最多 1000 条签名**：链上主源单次 `getSignaturesForAddress` 上限 1000 条，成交活跃日可能截断；已通过 `truncated` 与页面提示显式标注。
 - **地址 ≠ 实体**：同一交易者可能拆分为多个钱包；榜单仅反映主池成交，不代表全部链上交易。
 - **DEX 价格 ≠ CEX 价格**：$V2EX 价格是链上主池成交价，可能与中心化交易所存在价差。
 - **同名代币风险**：必须通过合约地址核验；页面已展示完整 CA、复制按钮与风险提示。
@@ -145,7 +147,50 @@
 
 ## 7. 未集成但可选的后续增强
 
-- **Cloudflare KV / D1 滚动快照**：定时记录每日龙虎榜，实现 7 日 / 30 日累计排行（现有 D1 仅用于 V2EX 绑定钱包映射）。
+- **Cloudflare KV / D1 滚动快照**：定时记录每日龙虎榜，实现 7 日 / 30 日累计排行（D1 现已用于 V2EX 绑定钱包映射与龙虎榜近 24h 成交缓存）。
 - **Birdeye / Solscan Pro**：需 Key，可提供更长窗口或更多字段（如交易对手、代币数量）。
 - **Jupiter Price**：仅现货价，可用于多源价格交叉校验。
 - **钱包标签 / 实体归并**：接入 Arkham、Solscan 标签等数据识别交易所或做市商地址。
+
+## 8. 追加调研：GeckoTerminal 429 与 Solana 公共 RPC 方案（2026-12-25 晚）
+
+### 8.1 触发与 GeckoTerminal 复测
+
+用户反馈上游接口 429 后重新实测（经本地代理访问，2026-12-25）：
+
+- GeckoTerminal `/networks/solana/pools/{pool}/trades`：连续请求第 1–5 次返回 200，第 6–12 次全部返回 **HTTP 429**。即约 5 次/窗口，比首次调研（8–10 次）更紧，30 秒轮询 + 多 isolate 场景下不可靠。
+- CoinGecko on-chain 成交端点（无 Key）同样返回 429；GeckoTerminal token trades 端点返回 401；Birdeye 返回 401（需 Key）；OKX DEX 返回 402；DexScreener 没有逐笔成交端点。
+
+### 8.2 备选源评估
+
+| 备选 | 实测结果 | 结论 |
+| --- | --- | --- |
+| SQD Portal（`portal.sqd.dev`，免费无 Key） | `POST /datasets/solana-mainnet/stream` 可用，`instructions` 支持 `programId`、`mentionsAccount`、`transaction`、`transactionTokenBalances`；但返回约 868 个区块的小分片，并间歇出现 529，覆盖 24h 需约 250 次请求 | 放弃：请求数过多，Worker 请求路径不现实 |
+| Solana Tracker / Mobula / Pump.fun / GMGN | 需 Key / 403 / TLS 握手被阻断 / Cloudflare 拦截 | 放弃 |
+| drpc / Ankr / OnFinality / Helius | 需注册 Key 或付费方案；leorpc 对 `getTransaction` / `getSignaturesForAddress` 返回内部错误 | 放弃（可自备免费 Key 通过 `SOLANA_RPC_URLS` 替换） |
+| `api.mainnet-beta.solana.com` | 官方公共节点，限流较紧（实测连续约 10–20 次即 429） | 作为第二故障转移节点 |
+| `solana-rpc.publicnode.com` | 免费无 Key，`getSignaturesForAddress` / `getTransaction` 稳定，实测 53 笔交易无失败 | **选为主节点** |
+
+### 8.3 最终方案：Solana RPC 直连 + D1 增量缓存
+
+- **默认节点**：`https://solana-rpc.publicnode.com`（主）→ `https://api.mainnet-beta.solana.com`（备），可用 `SOLANA_RPC_URLS` 覆盖，按顺序故障转移；单次 RPC 超时 10 秒。
+- **增量同步流程**（`src/lib/market/chain-leaderboard.ts`、`solana-rpc.ts`、`trade-store.ts`）：
+  1. `getSignaturesForAddress(pool, { limit: 1000 })` 取主池最近签名，过滤到近 24 小时；与 D1 `market_pool_trade_scans` 已扫描签名比对，只处理新增签名（失败交易与缺失区块时间的签名不落库）。
+  2. 对最新至多 `SOLANA_RPC_BATCH_SIZE`（默认 25，上限 40）个新签名调用 `getTransaction(sig, { encoding: "json", maxSupportedTransactionVersion: 1, commitment: "finalized" })`，并发 4。**必须使用 `maxSupportedTransactionVersion: 1`**：链上已出现 v1 交易，传 `0` 会得到 JSON-RPC 错误 `-32015`。
+  3. 解析 `meta.preTokenBalances` / `postTokenBalances` 中 `owner === pool` 的 V2EX 与 wrapped SOL 金库变化：V2EX 减少且 WSOL 增加 → `buy`；V2EX 增加且 WSOL 减少 → `sell`；其余（手续费提取、流动性存取、失败交易等）记为非成交 `is_trade = 0`。钱包取 `accountKeys[0]`（fee payer），与 GeckoTerminal `tx_from_address` 口径一致。成交数量取 |WSOL 变化量|，USD 成交额 = 数量 × 当前 SOL/USD。
+  4. 批量写入 `market_pool_trade_scans`（每 10 行一条 `INSERT OR IGNORE`，90 个绑定参数 < D1 100 上限），并清理窗口 + 1 小时前的记录；RPC 尚未索引到的交易不落库，下次重试。
+  5. 用 D1 窗口内成交组装三榜（`buildChainLeaderboard`，`source: "solana-rpc"`）。同步失败时优先使用已有 D1 缓存并写入 `meta.warnings`；无缓存、D1 不可用或缺少 SOL 价格时回退 GeckoTerminal（`source: "geckoterminal"`）。
+
+### 8.4 验证结果
+
+- **与 GeckoTerminal 对齐**：同一时段 GeckoTerminal 返回的 37 笔成交与 RPC 解析结果在签名者、买卖方向、成交数量上全部精确匹配；RPC 额外识别出 3 笔 GeckoTerminal 未收录的小额套利交易，共 40 笔。
+- **实时同步**：首次同步拉取 53 条签名，扫描 40 笔成交（剩余 13 条留待下轮），第二轮补齐；共识别 25 个钱包，按 SOL = $61.25 折算总成交额约 $3,163。两轮同步合计约 5.8 秒（含本地代理开销）。
+- **Worker 预算**：常规快照 1 次签名列表 + 0–2 次新交易详情，首次回填每轮最多 25 笔，单次调用子请求峰值约 34 次（含后台爬取），低于 Workers Free 50 次上限。
+- **单元测试**：`solana-rpc.test.ts`、`chain-leaderboard.test.ts` 覆盖交易解析、故障转移、增量缓存、回填上限、截断与降级；全量 140 条用例通过。
+
+### 8.5 口径与限制
+
+- USD 成交额使用**当前** SOL/USD 折算（同一系数不影响排序），与 GeckoTerminal 按成交时价格计算的绝对 USD 值会有小幅差异。
+- 首次部署或 D1 为空时需要多轮刷新回填近 24 小时成交（默认每轮 25 笔，约 3 轮），期间 `meta.warnings` 提示剩余笔数，榜单可能暂不完整。
+- 近 24 小时签名超过 1000 条时截断（`truncated: true`）。
+- 公共 RPC 仍可能限流或短暂不可用：自动切换备用节点、继续使用 D1 已缓存成交，最后回退 GeckoTerminal；也可通过 `SOLANA_RPC_URLS` 配置自己的免费节点（如 Helius 免费 Key）。

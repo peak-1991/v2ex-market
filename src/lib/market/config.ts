@@ -26,16 +26,64 @@ export const SOL_STATS_CACHE_TTL_MS = 5 * 60_000;
 export const REQUEST_TIMEOUT_MS = 8_000;
 export const CLIENT_REFRESH_MS = 30_000;
 
-/** GeckoTerminal's pool trades endpoint returns at most the newest 300 trades (last 24h). */
+/**
+ * GeckoTerminal's pool trades endpoint returns at most the newest 300 trades
+ * (last 24h). It is now only the fallback for environments without D1.
+ */
 export const LEADERBOARD_TRADE_CAP = 300;
 export const LEADERBOARD_WINDOW_SECONDS = 24 * 60 * 60;
 export const LEADERBOARD_WINDOW_LABEL = "近 24 小时";
 export const LEADERBOARD_LIMIT = 10;
 
+/**
+ * Free public Solana JSON-RPC endpoints used for the primary leaderboard
+ * source (direct on-chain sync). Requests fail over in order.
+ */
+export const DEFAULT_SOLANA_RPC_URLS = [
+  "https://solana-rpc.publicnode.com",
+  "https://api.mainnet-beta.solana.com",
+];
+/** Max signatures fetched per pool sync (also the hard cap for the window). */
+export const RPC_SIGNATURE_FETCH_LIMIT = 1000;
+/** Max transactions fetched per sync; the rest are backfilled on later polls. */
+export const DEFAULT_RPC_BATCH_SIZE = 25;
+export const MAX_RPC_BATCH_SIZE = 40;
+/** Parallel getTransaction requests within one sync. */
+export const RPC_TX_CONCURRENCY = 4;
+export const RPC_REQUEST_TIMEOUT_MS = 10_000;
+/** Scanned signatures are kept this long past the 24h window before pruning. */
+export const RPC_SCAN_RETENTION_BUFFER_SECONDS = 3600;
+
+function parseRpcUrls(raw: string | undefined): string[] {
+  if (!raw) return [...DEFAULT_SOLANA_RPC_URLS];
+  const urls = raw
+    .split(/[,\s]+/)
+    .map((value) => value.trim())
+    .filter((value) => {
+      if (!value) return false;
+      try {
+        const parsed = new URL(value);
+        return parsed.protocol === "https:" || parsed.protocol === "http:";
+      } catch {
+        return false;
+      }
+    });
+  return urls.length > 0 ? urls : [...DEFAULT_SOLANA_RPC_URLS];
+}
+
+function parseRpcBatchSize(raw: string | undefined): number {
+  if (!raw) return DEFAULT_RPC_BATCH_SIZE;
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed)) return DEFAULT_RPC_BATCH_SIZE;
+  return Math.min(MAX_RPC_BATCH_SIZE, Math.max(1, parsed));
+}
+
 export interface RuntimeConfig {
   mint: string;
   pool: string;
   mock: boolean;
+  rpcUrls: string[];
+  rpcBatchSize: number;
 }
 
 export function getRuntimeConfig(): RuntimeConfig {
@@ -44,5 +92,7 @@ export function getRuntimeConfig(): RuntimeConfig {
     pool: process.env.V2EX_POOL_ADDRESS?.trim() || DEFAULT_V2EX_POOL,
     // Demo data is a local preview aid only and can never switch on in production.
     mock: process.env.MARKET_DATA_MODE === "mock" && process.env.NODE_ENV !== "production",
+    rpcUrls: parseRpcUrls(process.env.SOLANA_RPC_URLS),
+    rpcBatchSize: parseRpcBatchSize(process.env.SOLANA_RPC_BATCH_SIZE),
   };
 }

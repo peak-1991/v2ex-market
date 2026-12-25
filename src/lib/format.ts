@@ -6,6 +6,7 @@ export const PROVIDER_LABELS: Record<ProviderId, string> = {
   kraken: "Kraken",
   coinbase: "Coinbase",
   coingecko: "CoinGecko",
+  "solana-rpc": "Solana 公共 RPC",
   mock: "演示数据",
 };
 

@@ -53,7 +53,7 @@ export interface FetchJsonOptions {
   timeoutMs?: number;
 }
 
-const DEFAULT_USER_AGENT =
+export const UPSTREAM_USER_AGENT =
   "v2ex-market-dashboard/1.0 (+https://github.com/peak-1991/v2ex-market)";
 
 /**
@@ -70,7 +70,7 @@ export async function fetchJson<T>(url: string, options: FetchJsonOptions): Prom
       method: "GET",
       headers: {
         accept: "application/json",
-        "user-agent": DEFAULT_USER_AGENT,
+        "user-agent": UPSTREAM_USER_AGENT,
         ...options.headers,
       },
       signal: controller.signal,

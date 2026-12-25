@@ -25,8 +25,8 @@ function allowErrorDetail(request: Request): boolean {
 
 export async function GET(request: Request) {
   try {
-    const rawSnapshot = await getMarketSnapshot();
     const { db, waitUntil } = await getV2exRuntime();
+    const rawSnapshot = await getMarketSnapshot({ db });
     const snapshot = await enrichSnapshotWithV2exUsernames(rawSnapshot, db);
 
     // Piggyback the slow V2EX wallet crawl on normal market refreshes. The

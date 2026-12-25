@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { D1DatabaseLike, D1PreparedStatementLike, D1RunResultLike } from "./d1";
@@ -39,11 +39,13 @@ function makeStatement(
 
 export function createTestD1(): TestD1 {
   const raw = new DatabaseSync(":memory:");
-  const migration = readFileSync(
-    resolve(process.cwd(), "migrations/0001_v2ex_bound_wallets.sql"),
-    "utf8",
-  );
-  raw.exec(migration);
+  const migrationsDir = resolve(process.cwd(), "migrations");
+  const files = readdirSync(migrationsDir)
+    .filter((name) => name.endsWith(".sql"))
+    .sort();
+  for (const file of files) {
+    raw.exec(readFileSync(resolve(migrationsDir, file), "utf8"));
+  }
   return {
     prepare(query: string) {
       return makeStatement(raw, query);
