@@ -3,7 +3,9 @@ import {
   API_REMAINING_FLOOR,
   MAX_MEMBER_ATTEMPTS,
   readCrawlConfig,
+  resetScheduledCrawlThrottle,
   runCrawlBatch,
+  shouldAttemptScheduledCrawl,
   type CrawlEnv,
 } from "./crawler";
 import { getState, loadBoundWalletMap, queueMembers, upsertBoundWallet } from "./store";
@@ -861,6 +863,37 @@ describe("runCrawlBatch — periodic recheck of previously checked members", () 
     expect(result.checked).toEqual([]);
     expect(result.pendingRemaining).toBe(0);
     expect(calls).toHaveLength(0);
+  });
+});
+
+describe("shouldAttemptScheduledCrawl (isolate-local D1 throttle)", () => {
+  afterEach(() => {
+    resetScheduledCrawlThrottle();
+  });
+
+  it("allows at most one scheduled crawl attempt per interval per isolate", () => {
+    resetScheduledCrawlThrottle();
+    const env: CrawlEnv = { ...ENV, V2EX_CRAWL_INTERVAL_SECONDS: "180" };
+    expect(shouldAttemptScheduledCrawl(T0, env)).toBe(true);
+    // Every 30s poll inside the interval is rejected without touching D1.
+    expect(shouldAttemptScheduledCrawl(T0 + 30_000, env)).toBe(false);
+    expect(shouldAttemptScheduledCrawl(T0 + 60_000, env)).toBe(false);
+    expect(shouldAttemptScheduledCrawl(T0 + 179_999, env)).toBe(false);
+    expect(shouldAttemptScheduledCrawl(T0 + 180_000, env)).toBe(true);
+    expect(shouldAttemptScheduledCrawl(T0 + 200_000, env)).toBe(false);
+  });
+
+  it("honours a custom interval and falls back to the 180s default", () => {
+    resetScheduledCrawlThrottle();
+    const fast: CrawlEnv = { V2EX_CRAWL_INTERVAL_SECONDS: "60" };
+    expect(shouldAttemptScheduledCrawl(T0, fast)).toBe(true);
+    expect(shouldAttemptScheduledCrawl(T0 + 59_999, fast)).toBe(false);
+    expect(shouldAttemptScheduledCrawl(T0 + 60_000, fast)).toBe(true);
+
+    resetScheduledCrawlThrottle();
+    expect(shouldAttemptScheduledCrawl(T0, {})).toBe(true);
+    expect(shouldAttemptScheduledCrawl(T0 + 179_000, {})).toBe(false);
+    expect(shouldAttemptScheduledCrawl(T0 + 180_000, {})).toBe(true);
   });
 });
 

@@ -1,8 +1,8 @@
 # V2EX 龙虎榜 · Solana 链上交易钱包排行
 
-非官方的 **$V2EX** 链上数据看板：页面以 **龙虎榜** 为主，抓取主池近 24 小时成交并按交易钱包聚合，分别给出 **交易量最多、买入最多、卖出最多** 的前 10 名；顶部只展示 $V2EX 与 SOL 的当前价格，不再包含行情图。使用 Next.js 构建，可直接部署到 **Cloudflare Workers**。
+非官方的 **$V2EX** 链上数据看板：页面以 **龙虎榜** 为主，抓取主池近 24 小时成交并按交易钱包聚合，分别给出 **交易量最多、买入最多、卖出最多** 的前 10 名；顶部展示 $V2EX 与 SOL 的当前价格、近 24 小时涨跌幅和当前市值，不包含行情图。使用 Next.js 构建，可直接部署到 **Cloudflare Workers**。
 
-> 行情与链上数据全部来自 GeckoTerminal、DexScreener、Kraken、Coinbase 等第三方公共 API。为在龙虎榜展示 V2EX 用户名，服务端会以极低频率（默认每 3 分钟最多 1 批、每批最多 3 个主页）访问 V2EX API 2.0 与用户主页，识别绑定了 Solana 钱包的用户并把映射存入 Cloudflare D1。页面仅供信息参考，不构成投资建议。
+> 行情与链上数据全部来自 GeckoTerminal、DexScreener、Kraken、Coinbase、CoinGecko 等第三方公共 API。为在龙虎榜展示 V2EX 用户名，服务端会以极低频率（默认每 3 分钟最多 1 批、每批最多 3 个主页）访问 V2EX API 2.0 与用户主页，识别绑定了 Solana 钱包的用户并把映射存入 Cloudflare D1。页面仅供信息参考，不构成投资建议。
 
 ## 功能
 
@@ -12,9 +12,9 @@
   - **卖出 TOP 10**：按卖出额排序（只列有卖出的钱包）。
   - 通过液态玻璃分段控件（`GlassTabs`）在三个榜单间切换，一次聚焦一个榜单；每行展示钱包地址（可复制、可跳转 Solscan；若该地址匹配到已绑定钱包的 V2EX 用户，则优先显示用户名并可跳转 V2EX 主页）、主指标、买卖明细 / 净额、交易笔数、最近成交时间，以及相对榜首的占比条。
 - **榜单总览**：活跃钱包数、捕获交易笔数、总成交额、净买入额、榜首成交额、数据覆盖时段。
-- **当前价格**：$V2EX/USD（含 ≈ SOL 换算）与 SOL/USD，仅展示价格，不画 K 线。
+- **当前价格**：$V2EX/USD（含 ≈ SOL 换算）与 SOL/USD，同时展示两者的 **近 24 小时涨跌幅**（涨绿跌橙）与 **当前市值**（紧凑格式，悬浮可看完整数值）；仅展示价格与指标，不画 K 线。
 - **龙虎榜说明与合约信息**：统计口径、数据来源、主池地址，跳转 Solscan / GeckoTerminal / DexScreener；完整合约地址一键复制与风险提示。
-- **健壮的数据管线**：服务端内存缓存（价格 45 秒、龙虎榜 120 秒）+ 30 分钟 stale-on-error + 并发去重；上游故障按模块独立降级并在页面提示；成交笔数达到上游 300 笔上限时明确标注。
+- **健壮的数据管线**：服务端内存缓存（价格 45 秒、SOL 24h 涨跌与市值 5 分钟、龙虎榜 120 秒）+ 30 分钟 stale-on-error + 并发去重；上游故障按模块独立降级并在页面提示；成交笔数达到上游 300 笔上限时明确标注。
 - **体验细节**：每 30 秒自动刷新、手动刷新、深色 / 浅色主题（默认深色，首屏无闪烁）、PC 与 H5 响应式布局、键盘可达的标签切换与复制。
 - **V2EX 绑定钱包识别（慢速爬取 + D1）**：通过 V2EX API 2.0 话题列表发现用户，再以很低的频率检查用户主页是否绑定了 Solana 钱包；映射存入 D1，龙虎榜钱包地址匹配时展示 V2EX 用户名。详见下文「[V2EX 绑定钱包慢速爬取](#v2ex-绑定钱包慢速爬取d1)」。
 
@@ -92,11 +92,13 @@ npm run dev:mock
 
 | 数据 | 主源 | 兜底 | 再失败时 |
 | --- | --- | --- | --- |
-| $V2EX 当前价格 | DexScreener `/latest/dex/tokens/{mint}` | GeckoTerminal 主池 + token 元数据 | 返回 503，页面显示错误态并自动重试 |
+| $V2EX 当前价格、24h 涨跌与市值 | DexScreener `/latest/dex/tokens/{mint}`（`priceUsd`、`priceChange.h24`、`marketCap` / `fdv`） | GeckoTerminal 主池 + token 元数据 | 返回 503，页面显示错误态并自动重试 |
 | SOL 当前价格 | Kraken Ticker `SOLUSD` | Coinbase Ticker `SOL-USD` | SOL 价格卡片提示暂不可用，不影响 $V2EX 价格与龙虎榜 |
+| SOL 24h 涨跌与市值 | CoinGecko `/api/v3/simple/price`（`ids=solana`，`usd_24h_change` / `usd_market_cap`，缓存 5 分钟） | 过期缓存兜底（30 分钟内） | 仅这两项显示 `—` 并在 `meta.warnings` 提示，不影响 SOL 现价、$V2EX 与龙虎榜 |
 | 龙虎榜 | GeckoTerminal 主池 `/trades`（近 24 小时，最多 300 笔） | 过期缓存兜底（30 分钟内） | `leaderboard: null`，龙虎榜区域提示暂不可用并可重试，价格不受影响 |
 
-- 常规刷新一次快照约 **3 次**外部请求（DexScreener 1 + GeckoTerminal `/trades` 1 + Kraken 1），同一 Worker isolate 内价格缓存 45 秒、龙虎榜缓存 120 秒。
+- 常规刷新一次快照最多 **4 次**外部请求（DexScreener 1 + GeckoTerminal `/trades` 1 + Kraken 1 + CoinGecko 1）；同一 Worker isolate 内价格缓存 45 秒、SOL 24h 涨跌与市值缓存 5 分钟（约每 5 分钟 1 次 CoinGecko 请求，30 秒轮询大多命中缓存）、龙虎榜缓存 120 秒。
+- $V2EX 的 24h 涨跌与市值直接来自 DexScreener 概览（缺失市值时回退使用 FDV）；SOL 的 24h 涨跌与市值由 CoinGecko 补充，与现价来源（Kraken / Coinbase）独立请求、独立降级，页面在 SOL 卡片注明「24h/市值 CoinGecko」。
 - 龙虎榜按 `tx_from_address` 聚合有效成交（合法 base58 地址、`kind` 为 buy/sell、USD 成交额有效、时间可解析）；三个榜单各取前 10，买入榜 / 卖出榜会跳过对应方向为 0 的钱包。
 - GeckoTerminal `/trades` 不支持分页且只覆盖最近 24 小时：若某天成交超过 300 笔，只统计最近 300 笔，响应中 `truncated: true` 且页面顶部提示。
 - 所有降级、缓存兜底与截断都会写入响应的 `meta.warnings`，并在页面顶部提示。
@@ -163,7 +165,7 @@ npm run cf:build && npx wrangler dev
 3. **解析与入库**：成员主页 HTML 中若存在 `const address = "<base58>"`，视为已绑定：把 `wallet_address → username` 写入 `v2ex_bound_wallets`，用户标记 `bound`；否则标记 `unbound`。若主页没有成员页标记（例如人机验证/拦截页），不计为未绑定，而是记录失败并退避后重试；连续 3 次失败标记 `failed` 不再重试。若用户**更换钱包**：写入新映射并删除该用户旧钱包的映射（只删仍属于该用户名的旧行，不误删已被其他用户绑定的钱包）；若用户**解绑**：删除其旧映射。检查失败时保留原有映射不变。
 4. **定期复查（后续变更）**：每批开始前，把到期的历史结果重新置为 `pending`：**`unbound` 默认 7 天后复查**（期间绑定了钱包就会被发现并补上映射），**`bound` 默认 14 天后复查**（发现换绑、解绑或确认未变）；分别可用 `V2EX_RECHECK_UNBOUND_DAYS` / `V2EX_RECHECK_BOUND_DAYS` 调整或设为 `0` 关闭。复查与初次检查共用同一队列、优先级与限流额度（仍是每小时约 60 个主页），`failed` 不会自动复查。
 5. **触发方式**：正常请求 `GET /api/market` 时，若 D1 可用且不是演示模式，会通过 `waitUntil` 顺带尝试运行一批（不阻塞响应）；也可用 `POST /api/v2ex-wallets/crawl` 手动触发（受 `V2EX_CRAWL_SECRET` 保护）。
-6. **匹配展示**：`/api/market` 与首屏 SSR 读取 D1 映射（进程内缓存 60 秒），用钱包地址精确匹配三榜条目；匹配成功时给 `TraderRankEntry` 加上 `v2exUsername`，页面行内显示 V2EX 用户名（可跳转 V2EX 主页）并保留缩略地址 / 复制 / Solscan 链接；未匹配时展示方式不变。
+6. **匹配展示**：`/api/market` 与首屏 SSR 按三榜钱包地址精确匹配 D1 映射（仅 `WHERE wallet_address IN (...)` 查询榜单地址，结果按地址在 isolate 内缓存 5 分钟）；匹配成功时给 `TraderRankEntry` 加上 `v2exUsername`，页面行内显示 V2EX 用户名（可跳转 V2EX 主页）并保留缩略地址 / 复制 / Solscan 链接；未匹配时展示方式不变。
 
 ### 限流与礼貌策略
 
@@ -182,6 +184,34 @@ V2EX API 2.0 限制为 **600 次/小时/IP**，默认配置远低于上限：
 
 > ⚠️ 本地开发环境的 DNS 可能无法访问 `edge.v2ex.com`（部分网络会污染解析），此时本地爬取会失败并进入退避，不影响行情页面；线上 Worker 运行在 Cloudflare 网络中。若 V2EX 调整页面结构或加强拦截，爬取器会自动退避并保留已有映射，页面降级为不显示用户名。
 
+### D1 与 Workers 配额控制（免费额度参考）
+
+Cloudflare 免费额度（截至 2026-12 文档）：D1 **500 万 rows read/天、10 万 rows written/天**、5 GB 存储；单次 Worker 调用最多 1,000 条 D1 查询、单条查询最多 100 个绑定参数。Workers Free：**100,000 请求/天**、单次调用最多 50 个子请求（付费 1,000）。
+
+为避免超限，代码里做了这些节流：
+
+- **轮询不碰 D1**：`/api/market` 的自动爬取先过 Worker isolate 内存节流，每个 isolate 每 `V2EX_CRAWL_INTERVAL_SECONDS`（默认 180 秒）才访问一次 D1 做冷却 / 占位检查；客户端 30 秒轮询不会反复执行 D1 的 UPDATE / INSERT OR IGNORE / COUNT。跨 isolate 仍由 D1 的 `last_run_at` 原子占位兜底。
+- **用户名匹配只查榜单地址**：不读整张映射表，而是用 `WHERE wallet_address IN (...)` 只查龙虎榜当前去重后的 ≤30 个钱包地址；结果按地址在 isolate 内存缓存 **5 分钟**（未命中的地址也缓存，避免每次轮询重复查）；D1 失败后退避 60 秒并尽量沿用旧缓存。
+- **批量入队**：发现页的用户名用多行 `INSERT OR IGNORE`（每 15 行一条，75 个绑定参数 < 100）写入，替代逐条写入；已存在的用户名 0 行写入。
+- **复查用索引**：`migrations/0002_v2ex_wallet_recheck_index.sql` 为 `(status, checked_at)` 建索引，每批只扫描到期的 `unbound` / `bound` 行，不再全表扫描历史用户。
+- **写入只发生在真实变化时**：每检查一个用户最多写 1 条队列状态（`markMemberChecked`）+ 绑定时的 1 条映射（`upsertBoundWallet`），换绑 / 解绑才多一条删除。
+
+按默认节奏估算（每 180 秒 1 批、每批 3 个主页，约 480 批/天）：
+
+| 指标 | 估算量 | 占免费额度 |
+| --- | --- | --- |
+| D1 rows written | 每批约 4–8 行（3 次状态更新 + 0–3 条映射 + 偶发状态/退避），约 2,000–4,000 行/天；发现新用户时一次性入队（重复用户 0 写入） | 通常 < 5%（上限 100,000/天） |
+| D1 rows read | 每批约 10–20 条查询，主要命中 pending 索引（队列约十几到几十行）+ 3 行候选；匹配每 5 分钟 ≤30 行 | 通常 < 1–2%（上限 5,000,000/天） |
+| D1 查询/调用 | 普通批次约 10–15 条；发现批次约 25–30 条（含 2–3 条批量入队） | 远低于单次 1,000 条上限 |
+| Workers 请求 | 客户端每 30 秒轮询 `/api/market`：120 次/小时、2,880 次/天/标签页；页面 SSR 每次访问 1 次 | 100,000/天 ≈ 34 个标签页连续挂满 24 小时，或约 800 个每天看 1 小时（120 次轮询）的访客 |
+| 子请求/调用 | 行情最多 4 次（CoinGecko 每 5 分钟才实际请求一次）+ 后台爬取批次最多 4 次（1 次 API 发现 + 3 个主页） | ≤ 8 次，低于免费 50 次上限 |
+
+流量增长后的可选措施（无需改代码即可先做第 1 项）：
+
+1. 在 Cloudflare 控制台为 `/api/market*` 添加 Cache Rule（响应已带 `s-maxage=30, stale-while-revalidate=60`），让边缘缓存吸收重复轮询，减少 Worker 调用。
+2. 调大 `V2EX_CRAWL_INTERVAL_SECONDS`（减少批次）或调小 `V2EX_CRAWL_BATCH_SIZE`（减少每批主页数），D1 与 V2EX 请求同步下降。
+3. 如希望直接降低 Workers 请求数，可把 `src/components/MarketDashboard.tsx` 里的 `REFRESH_MS` 从 `30_000` 调大（例如 `60_000`），轮询请求减半。
+
 ## API
 
 ### `GET /api/market`
@@ -198,7 +228,10 @@ V2EX API 2.0 限制为 **600 次/小时/IP**，默认配置远低于上限：
     "txns24h": { "buys": 20, "sells": 18, "uniqueTraders": 30 },
     "primaryPool": { "address": "…", "dex": "PumpSwap", "pairLabel": "V2EX / SOL", "…": "…" }
   },
-  "solana": { "priceUsd": 61.25, "source": "kraken" },
+  "solana": {
+    "priceUsd": 61.25, "source": "kraken",
+    "change24hPct": 2.73, "marketCapUsd": 36934535108.73 // 不可用时为 null
+  },
   "leaderboard": {
     "windowLabel": "近 24 小时", "windowSeconds": 86400, "limit": 10,
     "tradeCount": 38, "walletCount": 30, "totalVolumeUsd": 2307.81,
@@ -219,14 +252,17 @@ V2EX API 2.0 限制为 **600 次/小时/IP**，默认配置远低于上限：
   },
   "meta": {
     "generatedAt": "2026-12-25T04:00:00.000Z",
-    "sources": { "overview": "dexscreener", "solana": "kraken", "leaderboard": "geckoterminal" },
+    "sources": {
+      "overview": "dexscreener", "solana": "kraken",
+      "solanaStats": "coingecko", "leaderboard": "geckoterminal"
+    },
     "warnings": [], "mock": false
   }
 }
 ```
 
-- 响应头：`Cache-Control: public, max-age=0, s-maxage=30, stale-while-revalidate=60`、`X-Data-Sources: dexscreener,kraken,geckoterminal`。
-- `solana`、`leaderboard` 可能为 `null`（对应数据源不可用），`meta.warnings` 会说明原因。
+- 响应头：`Cache-Control: public, max-age=0, s-maxage=30, stale-while-revalidate=60`、`X-Data-Sources: dexscreener,kraken,coingecko,geckoterminal`。
+- `solana`、`leaderboard` 可能为 `null`（对应数据源不可用）；`solana.change24hPct` / `solana.marketCapUsd` 在 CoinGecko 不可用时为 `null`，`meta.sources.solanaStats` 随之变为 `null`，`meta.warnings` 会说明原因。
 - 上游不可用：`503`，`Retry-After: 15`，`{ "error": { "code": "UPSTREAM_UNAVAILABLE", "message": "行情数据暂时不可用，请稍后重试。", "retryAfterSeconds": 15 } }`（开发环境额外带 `detail`）。
 
 ### `POST /api/v2ex-wallets/crawl`
@@ -285,7 +321,7 @@ src/
       store.ts              D1 读写：映射、队列、节流状态
       crawler.ts            发现 + 慢速检查批次（限流、退避、配额保护）
       match.ts              把 D1 映射匹配到龙虎榜条目（不修改缓存快照）
-      enrich.ts             带 60 秒缓存的快照用户名补全（失败自动降级）
+      enrich.ts             按地址 5 分钟缓存的用户名补全（失败退避并自动降级）
       runtime.ts            读取 Cloudflare 上下文中的 D1 与 waitUntil
       testing.ts            测试用内存 D1（node:sqlite）
     market/
@@ -296,11 +332,12 @@ src/
       geckoterminal.ts      `/trades` 解析、主池概览
       leaderboard.ts        按钱包聚合与三榜排序
       dexscreener.ts        代币价格与主池选择
-      solana.ts             Kraken / Coinbase SOL 价格
+      solana.ts             Kraken / Coinbase SOL 价格；CoinGecko SOL 24h 涨跌与市值
       mock.ts               演示数据（含三榜）
       service.ts            数据编排、缓存与降级
 migrations/
   0001_v2ex_bound_wallets.sql  D1 表：绑定钱包映射、爬取队列、节流状态
+  0002_v2ex_wallet_recheck_index.sql  复查查询索引 (status, checked_at)
 docs/
   api-research.md           API 调研、实测记录与龙虎榜口径
 components.json             shadcn 配置（Tailwind v4、@/ 别名）
@@ -314,7 +351,7 @@ npm run typecheck
 npm test
 ```
 
-当前包含 11 个测试文件、98 条用例，覆盖：GeckoTerminal `/trades` 解析与脏数据过滤、龙虎榜聚合与三榜排序 / 并列规则 / 截断、DexScreener 主池选择、Kraken / Coinbase 价格解析、各模块独立降级、stale-on-error 缓存与差异化 TTL、演示数据、格式化与北京时间换算；以及 V2EX 成员主页 / 话题解析、绑定钱包匹配、基于真实迁移 SQL 的内存 D1 爬取器集成测试（发现队列、慢速间隔、冷却占位、API 配额保护、401/403/429 退避、失败重试上限、到期复查与换绑/解绑/新绑定更新）。
+当前包含 12 个测试文件、113 条用例，覆盖：GeckoTerminal `/trades` 解析与脏数据过滤、龙虎榜聚合与三榜排序 / 并列规则 / 截断、DexScreener 主池选择、Kraken / Coinbase 价格解析、CoinGecko SOL 24h 涨跌与市值解析及独立降级 / 5 分钟缓存 / 过期缓存兜底、各模块独立降级、stale-on-error 缓存与差异化 TTL、演示数据、格式化与北京时间换算；以及 V2EX 成员主页 / 话题解析、绑定钱包匹配、基于真实迁移 SQL 的内存 D1 爬取器集成测试（发现队列、慢速间隔、冷却占位、API 配额保护、401/403/429 退避、失败重试上限、到期复查与换绑/解绑/新绑定更新、按地址查询与 5 分钟缓存、失败退避、isolate 本地定时节流）。
 
 > `vitest.config.ts` 中设置了 `pool: "vmThreads"`：在当前 Windows + Node 26 环境下，默认 worker 池会在启动测试时失败（`Cannot read properties of undefined (reading 'config')`）。如在 Linux / macOS / CI 上运行，可保留该配置或按需改回默认池。
 
@@ -324,6 +361,7 @@ npm test
 - 龙虎榜只覆盖主池最近 24 小时成交，上游单次最多返回 300 笔且不支持分页；成交活跃日可能截断，页面会明确提示。
 - 榜单按钱包地址聚合，同一实体可能使用多个钱包；不代表全部链上交易。
 - 刷新方式为 30 秒轮询，不是 WebSocket 实时推送；链上 DEX 价格可能与中心化交易所存在偏差。
+- SOL 的 24h 涨跌与市值来自 CoinGecko，服务端缓存 5 分钟，通常比 SOL 现价（45 秒缓存）略滞后；CoinGecko 短暂不可用时会回退到最多 30 分钟内的缓存，否则这两项显示 `—`，不影响 SOL 现价与页面其他内容。
 - 演示数据仅用于本地预览，生产环境强制禁用（演示模式下用 `demo_whale` 等假用户名预览展示效果，不来自真实用户）。
 - V2EX 绑定钱包识别仅覆盖通过 API 2.0 话题发现到的用户，无法穷举全站；新绑定或更换绑定要等用户被发现并排队检查后才会反映到龙虎榜。已检查用户会定期复查（未绑定 7 天、已绑定 14 天，可配置），所以从「无绑定 → 绑定」或换绑/解绑到映射更新最长约需 7 / 14 天再加上排队时间；检查频率刻意压低（约 60 个主页/小时）。
 - 龙虎榜与 V2EX 用户名是地址精确匹配的关系，不保证同一实体只使用一个钱包；若 V2EX 调整成员主页结构或加强访问限制，爬取会自动退避并保留已有映射。

@@ -6,7 +6,7 @@
 ## 1. 目标与约束
 
 - 页面以 **$V2EX 龙虎榜** 为主：抓取近 24 小时主池成交，按交易钱包聚合，分别给出 **交易量最多、买入最多、卖出最多** 的前 10 名。
-- 只需要 **$V2EX 与 SOL 的当前价格**，不再展示 K 线或其他行情图。
+- 只需要 **$V2EX 与 SOL 的当前价格、近 24 小时涨跌幅和当前市值**，不再展示 K 线或其他行情图。
 - 只使用**免费、稳定、可公开访问**的 API；优先无 Key 方案。
 - 后续部署到 **Cloudflare Workers**，服务端逻辑要轻量、无状态，尽量少发外部请求，并能在上游限流或超时时优雅降级。
 - **行情与龙虎榜数据不通过 v2ex.com 及其子域名抓取**（站点存在自动化访问拦截），全部来自第三方公共 API。
@@ -34,9 +34,10 @@
 | 数据源 | 用途 | 鉴权与免费额度 | 关键端点 | 结论与注意事项 |
 | --- | --- | --- | --- | --- |
 | **GeckoTerminal** | 主池逐笔成交（龙虎榜）、概览兜底 | 无需 Key。公开文档约 10 次/分钟，实测连续 8–10 次快速请求后返回 HTTP 429，**按保守口径对待** | `GET https://api.geckoterminal.com/api/v2/networks/solana/pools/{pool}/trades`；`GET /networks/solana/pools/{pool}`；`GET /networks/solana/tokens/{mint}` | **选为龙虎榜唯一数据源**。`/trades` 返回主池最近 24 小时成交，最多 300 笔，无分页；每条含 `tx_from_address`（交易钱包）、`kind`（buy/sell）、`volume_in_usd`、`block_timestamp`。详见第 4 节 |
-| **DexScreener** | 代币当前价格（及流动性、成交额、市值等概览） | 无需 Key。token/pair 端点约 300 次/分钟 | `GET https://api.dexscreener.com/latest/dex/tokens/{mint}` | **选为 $V2EX 价格主源**。响应快、字段全；多交易对时按配置主池地址精确匹配 |
+| **DexScreener** | 代币当前价格、24h 涨跌与市值（及流动性、成交额等概览） | 无需 Key。token/pair 端点约 300 次/分钟 | `GET https://api.dexscreener.com/latest/dex/tokens/{mint}` | **选为 $V2EX 价格与 24h 涨跌 / 市值主源**。响应快、字段全（`priceChange.h24`、`marketCap` / `fdv`）；多交易对时按配置主池地址精确匹配 |
 | **Kraken** | SOL/USD 当前价格 | 无需 Key。公开 REST 建议每 IP ≤ 1 次/秒 | `GET https://api.kraken.com/0/public/Ticker?pair=SOLUSD` | **选为 SOL 价格主源**。Ticker 的 `c[0]` 为最新成交价，请求体远小于原来的 721 根小时线 |
 | **Coinbase Exchange** | SOL/USD 兜底价格 | 无需 Key。公共端点约 10 次/秒 | `GET https://api.exchange.coinbase.com/products/SOL-USD/ticker` | **选为 SOL 备用源**。`price` 字段为最新成交价 |
+| **CoinGecko** | SOL 近 24h 涨跌幅与当前市值（补充指标源） | 无需 Key。公共 Simple Price 端点按 IP 限流（约 5–15 次/分钟），响应经 Cloudflare 缓存 `max-age=30, s-maxage=60`；服务端再缓存 5 分钟 | `GET https://api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=usd&include_24hr_change=true&include_market_cap=true` | **选为 SOL 24h 涨跌与市值唯一来源**，与 SOL 现价独立请求、独立降级。返回 `usd_24h_change`、`usd_market_cap` 与 `usd`；失败时仅这两项为 `null` / `—`。5 分钟缓存把调用压到每 isolate ≤ 288 次/天（对比 CoinPaprika 响应头公布的 20,000 次/月配额更宽裕） |
 | OKX DEX API | 链上成交明细备选 | 需 API Key | `GET https://web3.okx.com/api/v6/dex/market/trades?chainIndex=501&tokenContractAddress=...` | 无鉴权实测返回 **HTTP 402**，需要付费/Key 方案，未采用 |
 | Birdeye | 链上成交明细 / 行情 | 需 API Key；免费 Standard 约 30,000 CU/月、1 rps | `https://public-api.birdeye.so` | 未集成。需注册且额度小，可作为后续可选增强 |
 | Solscan / Helius RPC | 用 `getSignaturesForAddress` + `getTransaction` 自建更长窗口 | 公共 RPC 限流紧，逐笔交易需大量请求 | Solana JSON-RPC | 未采用：要覆盖 7 天需抓取数百笔交易，免费 RPC 不适合在 Worker 请求路径里实时聚合 |
@@ -90,10 +91,14 @@
 - 当前 24 小时内只有约 30 个钱包，不足 50 个；按最新需求改为每个榜单只取 **前 10 名**，并在页面展示活跃钱包数与总成交额，避免为凑数引入低质量数据。
 - 成交记录里的 `tx_from_address` 是发起交易的地址；同一实体可能使用多个钱包，榜单只能按地址维度聚合。
 
-### 4.3 SOL 价格实测
+### 4.3 SOL 价格与 24h 指标实测
 
 - Kraken Ticker：`c[0] = 61.25`。
 - Coinbase Ticker：`price = 61.28`，与 Kraken 偏差约 0.05%。
+- CoinGecko Simple Price（2026-12-25 07:56 UTC 补充实测）：
+  `{ "solana": { "usd": 61.89, "usd_market_cap": 36934535108.73105, "usd_24h_change": 2.727878251948441 } }`。
+  同一时点 CoinPaprika（`percent_change_24h: 2.47`、`market_cap: 36909232211`）与 CoinLore（`percent_change_24h: 2.37`、`market_cap_usd: 33559185695`）也可用，但 CoinPaprika 响应头显示月度配额 20,000、CoinLore 市值口径偏差较大，因此选用字段简洁且经 CDN 缓存的 CoinGecko。
+- 现有 SOL 现价仍由 Kraken / Coinbase 提供（45 秒缓存）；CoinGecko 只补充 24h 涨跌与市值（5 分钟缓存），不参与现价主备链。
 
 ## 5. 最终数据架构
 
@@ -115,16 +120,17 @@
 
 | 数据 | 主源 | 兜底 | 再失败时 |
 | --- | --- | --- | --- |
-| $V2EX 当前价格 | DexScreener `/tokens/{mint}`（主池精确匹配） | GeckoTerminal 主池 + token 元数据 | 整体返回 503，页面显示错误态并自动重试 |
+| $V2EX 当前价格、24h 涨跌与市值 | DexScreener `/tokens/{mint}`（主池精确匹配；`priceChange.h24`、`marketCap` / `fdv`） | GeckoTerminal 主池 + token 元数据 | 整体返回 503，页面显示错误态并自动重试 |
 | SOL 当前价格 | Kraken Ticker | Coinbase Ticker | `solana: null`，SOL 价格卡片提示暂不可用，不影响 V2EX 价格与龙虎榜 |
+| SOL 24h 涨跌与市值 | CoinGecko Simple Price（5 分钟缓存） | 过期缓存兜底（30 分钟内） | 两字段为 `null`，页面显示 `—` 并写入 `meta.warnings`，SOL 现价仍正常展示 |
 | 龙虎榜 | GeckoTerminal 主池 `/trades` | 过期缓存兜底（30 分钟内） | `leaderboard: null`，龙虎榜区域提示暂不可用并支持重试，价格不受影响 |
 
 任何降级、缓存过期兜底与截断都会写入 `meta.warnings`，并在页面顶部以提示条展示，不静默掩盖。
 
 ### 5.3 缓存策略
 
-- 进程内（每个 Worker isolate 一份）TTL 缓存：价格类 45 秒，龙虎榜 120 秒；上游失败时可在 30 分钟内继续返回旧值（stale-on-error），并附带提示；并发请求自动合并（in-flight dedupe）。
-- 常规刷新一次完整快照的外部请求数：DexScreener 1 + GeckoTerminal `/trades` 1 + Kraken 1 = **3 次**；同一 isolate 内价格 45 秒共享、龙虎榜 120 秒共享。
+- 进程内（每个 Worker isolate 一份）TTL 缓存：价格类 45 秒，SOL 24h 涨跌与市值 5 分钟，龙虎榜 120 秒；上游失败时可在 30 分钟内继续返回旧值（stale-on-error），并附带提示；并发请求自动合并（in-flight dedupe）。
+- 常规刷新一次完整快照的外部请求数：DexScreener 1 + GeckoTerminal `/trades` 1 + Kraken 1 + CoinGecko 1 = 最多 **4 次**；同一 isolate 内价格 45 秒共享、SOL 统计 5 分钟共享（5 分钟内只实际请求 1 次 CoinGecko，其余刷新仅 3 次外部请求）、龙虎榜 120 秒共享。
 - API 响应带 `Cache-Control: public, max-age=0, s-maxage=30, stale-while-revalidate=60`，后续可在 Cloudflare 上为 `/api/market*` 配 Cache Rule 做边缘缓存，进一步降低回源与上游压力。
 
 ## 6. 风险与注意事项
@@ -139,7 +145,7 @@
 
 ## 7. 未集成但可选的后续增强
 
-- **Cloudflare KV / D1 滚动快照**：定时记录每日龙虎榜，实现 7 日 / 30 日累计排行（当前无任何绑定，保持零配置部署）。
+- **Cloudflare KV / D1 滚动快照**：定时记录每日龙虎榜，实现 7 日 / 30 日累计排行（现有 D1 仅用于 V2EX 绑定钱包映射）。
 - **Birdeye / Solscan Pro**：需 Key，可提供更长窗口或更多字段（如交易对手、代币数量）。
 - **Jupiter Price**：仅现货价，可用于多源价格交叉校验。
 - **钱包标签 / 实体归并**：接入 Arkham、Solscan 标签等数据识别交易所或做市商地址。

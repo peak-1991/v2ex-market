@@ -42,7 +42,12 @@ function snapshotWith(byVolume: TraderRankEntry[], byBuy: TraderRankEntry[] = []
     leaderboard,
     meta: {
       generatedAt: "2026-12-25T00:00:00.000Z",
-      sources: { overview: "dexscreener", solana: "kraken", leaderboard: "geckoterminal" },
+      sources: {
+        overview: "dexscreener",
+        solana: "kraken",
+        solanaStats: "coingecko",
+        leaderboard: "geckoterminal",
+      },
       warnings: [],
       mock: false,
     },
@@ -111,7 +116,7 @@ describe("attachV2exUsernames", () => {
       leaderboard: null,
       meta: {
         generatedAt: "2026-12-25T00:00:00.000Z",
-        sources: { overview: "dexscreener", solana: null, leaderboard: null },
+        sources: { overview: "dexscreener", solana: null, solanaStats: null, leaderboard: null },
         warnings: [],
         mock: false,
       },

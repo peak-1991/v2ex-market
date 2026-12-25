@@ -3,6 +3,7 @@ import {
   CACHE_STALE_MS,
   CACHE_TTL_MS,
   LEADERBOARD_CACHE_TTL_MS,
+  SOL_STATS_CACHE_TTL_MS,
   getRuntimeConfig,
   type RuntimeConfig,
 } from "./config";
@@ -11,18 +12,25 @@ import { fetchGtPoolOverview, fetchGtTrades, type RawTrade } from "./geckotermin
 import { shortError } from "./http";
 import { buildLeaderboard } from "./leaderboard";
 import { getMockSnapshot } from "./mock";
-import { fetchCoinbaseSol, fetchKrakenSol } from "./solana";
+import {
+  fetchCoinbaseSol,
+  fetchCoinGeckoSolStats,
+  fetchKrakenSol,
+  type SolanaMarketStats,
+} from "./solana";
 import type {
   Leaderboard,
   MarketSnapshot,
   ProviderId,
   SnapshotSources,
   SolanaPrice,
+  SolanaSpotPrice,
   TokenOverview,
 } from "./types";
 
 const LIVE_CACHE = { ttlMs: CACHE_TTL_MS, staleMs: CACHE_STALE_MS };
 const LEADERBOARD_CACHE = { ttlMs: LEADERBOARD_CACHE_TTL_MS, staleMs: CACHE_STALE_MS };
+const SOL_STATS_CACHE = { ttlMs: SOL_STATS_CACHE_TTL_MS, staleMs: CACHE_STALE_MS };
 
 export class MarketDataError extends Error {
   readonly code: string;
@@ -51,6 +59,10 @@ interface LoadedNullable<T> {
   source: ProviderId | null;
   stale: boolean;
   warnings: string[];
+}
+
+interface LoadedSolana extends LoadedNullable<SolanaPrice> {
+  statsSource: ProviderId | null;
 }
 
 async function loadOverview(cfg: RuntimeConfig): Promise<Loaded<TokenOverview>> {
@@ -89,7 +101,12 @@ async function loadOverview(cfg: RuntimeConfig): Promise<Loaded<TokenOverview>> 
   }
 }
 
-async function loadSolana(): Promise<LoadedNullable<SolanaPrice>> {
+async function loadSolanaSpot(): Promise<{
+  data: SolanaSpotPrice | null;
+  source: ProviderId | null;
+  stale: boolean;
+  warnings: string[];
+}> {
   const warnings: string[] = [];
 
   try {
@@ -114,6 +131,51 @@ async function loadSolana(): Promise<LoadedNullable<SolanaPrice>> {
       return { data: null, source: null, stale: false, warnings };
     }
   }
+}
+
+async function loadSolana(): Promise<LoadedSolana> {
+  // Spot price and the slower-moving 24h stats are fetched independently so a
+  // CoinGecko failure degrades only the stats, never the SOL price.
+  const statsPromise = (async (): Promise<{
+    data: SolanaMarketStats | null;
+    stale: boolean;
+    error: unknown;
+  }> => {
+    try {
+      const result = await cached("sol:coingecko:stats", SOL_STATS_CACHE, () =>
+        fetchCoinGeckoSolStats(),
+      );
+      return { data: result.value, stale: result.stale, error: null };
+    } catch (error) {
+      return { data: null, stale: false, error };
+    }
+  })();
+
+  const spot = await loadSolanaSpot();
+  const warnings = [...spot.warnings];
+  const stats = await statsPromise;
+
+  if (!spot.data) {
+    return { data: null, source: null, statsSource: null, stale: false, warnings };
+  }
+
+  if (!stats.data) {
+    warnings.push(`SOL 24 小时涨跌与市值暂不可用（${shortError(stats.error)}）。`);
+  } else if (stats.stale) {
+    warnings.push("CoinGecko 暂时不可用，SOL 24 小时涨跌与市值正在使用缓存数据。");
+  }
+
+  return {
+    data: {
+      ...spot.data,
+      change24hPct: stats.data?.change24hPct ?? null,
+      marketCapUsd: stats.data?.marketCapUsd ?? null,
+    },
+    source: spot.source,
+    statsSource: stats.data ? "coingecko" : null,
+    stale: spot.stale,
+    warnings,
+  };
 }
 
 async function loadLeaderboard(cfg: RuntimeConfig): Promise<LoadedNullable<Leaderboard>> {
@@ -165,12 +227,13 @@ export async function getMarketSnapshot(options?: {
   }
 
   const overview = overviewResult.value;
-  const solanaLoaded: LoadedNullable<SolanaPrice> =
+  const solanaLoaded: LoadedSolana =
     solanaResult.status === "fulfilled"
       ? solanaResult.value
       : {
           data: null,
           source: null,
+          statsSource: null,
           stale: false,
           warnings: [`SOL 价格暂不可用（${shortError(solanaResult.reason)}）。`],
         };
@@ -203,7 +266,8 @@ export async function getMarketSnapshot(options?: {
 
   const sources: SnapshotSources = {
     overview: overview.source,
-    solana: solana?.source ?? null,
+    solana: solanaLoaded.source,
+    solanaStats: solanaLoaded.statsSource,
     leaderboard: leaderboard?.source ?? null,
   };
 

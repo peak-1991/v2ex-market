@@ -3,6 +3,7 @@ export type ProviderId =
   | "dexscreener"
   | "kraken"
   | "coinbase"
+  | "coingecko"
   | "mock";
 
 export interface TxnStats {
@@ -47,9 +48,17 @@ export interface TokenOverview {
 }
 
 /** Spot price of SOL/USD from a centralised exchange. */
-export interface SolanaPrice {
+export interface SolanaSpotPrice {
   priceUsd: number;
   source: ProviderId;
+}
+
+/** SOL/USD spot price plus rolling 24h stats when available. */
+export interface SolanaPrice extends SolanaSpotPrice {
+  /** Rolling 24-hour price change in percent (null when unavailable). */
+  change24hPct: number | null;
+  /** Current market capitalization in USD (null when unavailable). */
+  marketCapUsd: number | null;
 }
 
 /** One wallet aggregated over the leaderboard window. */
@@ -107,6 +116,8 @@ export interface Leaderboard {
 export interface SnapshotSources {
   overview: ProviderId;
   solana: ProviderId | null;
+  /** Provider for SOL 24h change and market cap (may differ from spot price). */
+  solanaStats: ProviderId | null;
   leaderboard: ProviderId | null;
 }
 

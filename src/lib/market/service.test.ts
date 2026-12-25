@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearMarketCache } from "./cache";
 import { ProviderError } from "./http";
 import type { RawTrade } from "./geckoterminal";
-import type { SolanaPrice, TokenOverview } from "./types";
+import type { SolanaSpotPrice, TokenOverview } from "./types";
 
 vi.mock("./dexscreener", () => ({
   fetchDexScreenerOverview: vi.fn(),
@@ -15,13 +15,18 @@ vi.mock("./geckoterminal", async (importOriginal) => {
 
 vi.mock("./solana", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./solana")>();
-  return { ...actual, fetchKrakenSol: vi.fn(), fetchCoinbaseSol: vi.fn() };
+  return {
+    ...actual,
+    fetchKrakenSol: vi.fn(),
+    fetchCoinbaseSol: vi.fn(),
+    fetchCoinGeckoSolStats: vi.fn(),
+  };
 });
 
 import { fetchDexScreenerOverview } from "./dexscreener";
 import { fetchGtPoolOverview, fetchGtTrades } from "./geckoterminal";
 import { getMarketSnapshot, MarketDataError } from "./service";
-import { fetchCoinbaseSol, fetchKrakenSol } from "./solana";
+import { fetchCoinbaseSol, fetchCoinGeckoSolStats, fetchKrakenSol } from "./solana";
 
 const MINT = "MintAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 const POOL = "PoolMain1111111111111111111111111111111111";
@@ -79,7 +84,9 @@ function makeOverview(overrides: Partial<TokenOverview> = {}): TokenOverview {
   };
 }
 
-function makeSol(overrides: Partial<SolanaPrice> = {}): SolanaPrice {
+const SOL_STATS = { change24hPct: 2.73, marketCapUsd: 36_934_535_108.73 };
+
+function makeSol(overrides: Partial<SolanaSpotPrice> = {}): SolanaSpotPrice {
   return {
     priceUsd: 61.25,
     source: "kraken",
@@ -90,6 +97,7 @@ function makeSol(overrides: Partial<SolanaPrice> = {}): SolanaPrice {
 function setupHappyPath() {
   vi.mocked(fetchDexScreenerOverview).mockResolvedValue(makeOverview());
   vi.mocked(fetchKrakenSol).mockResolvedValue(makeSol());
+  vi.mocked(fetchCoinGeckoSolStats).mockResolvedValue(SOL_STATS);
   vi.mocked(fetchGtTrades).mockResolvedValue(makeTrades());
 }
 
@@ -100,6 +108,7 @@ beforeEach(() => {
   vi.mocked(fetchGtTrades).mockReset();
   vi.mocked(fetchKrakenSol).mockReset();
   vi.mocked(fetchCoinbaseSol).mockReset();
+  vi.mocked(fetchCoinGeckoSolStats).mockReset();
   vi.stubEnv("MARKET_DATA_MODE", "");
   vi.stubEnv("V2EX_MINT", MINT);
   vi.stubEnv("V2EX_POOL_ADDRESS", POOL);
@@ -120,10 +129,11 @@ describe("getMarketSnapshot — live assembly", () => {
     expect(snapshot.meta.sources).toEqual({
       overview: "dexscreener",
       solana: "kraken",
+      solanaStats: "coingecko",
       leaderboard: "geckoterminal",
     });
     expect(snapshot.token.priceUsd).toBe(0.0017626);
-    expect(snapshot.solana).toEqual({ priceUsd: 61.25, source: "kraken" });
+    expect(snapshot.solana).toEqual({ priceUsd: 61.25, source: "kraken", ...SOL_STATS });
     expect(snapshot.token.primaryPool.address).toBe(POOL);
 
     const board = snapshot.leaderboard;
@@ -175,8 +185,9 @@ describe("getMarketSnapshot — live assembly", () => {
     vi.mocked(fetchCoinbaseSol).mockResolvedValue(makeSol({ source: "coinbase", priceUsd: 61.3 }));
 
     const snapshot = await getMarketSnapshot({ nowMs: NOW_MS });
-    expect(snapshot.solana).toEqual({ priceUsd: 61.3, source: "coinbase" });
+    expect(snapshot.solana).toEqual({ priceUsd: 61.3, source: "coinbase", ...SOL_STATS });
     expect(snapshot.meta.sources.solana).toBe("coinbase");
+    expect(snapshot.meta.sources.solanaStats).toBe("coingecko");
     expect(snapshot.meta.warnings.some((w) => w.includes("已切换至 Coinbase"))).toBe(true);
   });
 
@@ -190,9 +201,35 @@ describe("getMarketSnapshot — live assembly", () => {
     const snapshot = await getMarketSnapshot({ nowMs: NOW_MS });
     expect(snapshot.solana).toBeNull();
     expect(snapshot.meta.sources.solana).toBeNull();
+    expect(snapshot.meta.sources.solanaStats).toBeNull();
     expect(snapshot.token.priceUsd).toBe(0.0017626);
     expect(snapshot.leaderboard?.byVolume).toHaveLength(3);
     expect(snapshot.meta.warnings.some((w) => w.includes("SOL 价格暂不可用"))).toBe(true);
+  });
+
+  it("keeps the SOL price and warns when SOL stats fail", async () => {
+    setupHappyPath();
+    vi.mocked(fetchCoinGeckoSolStats).mockRejectedValue(
+      new ProviderError("coingecko", "coingecko 返回 HTTP 429"),
+    );
+
+    const snapshot = await getMarketSnapshot({ nowMs: NOW_MS });
+    expect(snapshot.solana).toEqual({
+      priceUsd: 61.25,
+      source: "kraken",
+      change24hPct: null,
+      marketCapUsd: null,
+    });
+    expect(snapshot.meta.sources).toEqual({
+      overview: "dexscreener",
+      solana: "kraken",
+      solanaStats: null,
+      leaderboard: "geckoterminal",
+    });
+    expect(
+      snapshot.meta.warnings.some((w) => w.includes("SOL 24 小时涨跌与市值暂不可用")),
+    ).toBe(true);
+    expect(snapshot.meta.warnings.some((w) => w.includes("SOL 价格暂不可用"))).toBe(false);
   });
 
   it("degrades the leaderboard independently when the trades endpoint fails", async () => {
@@ -249,12 +286,14 @@ describe("getMarketSnapshot — overview fallbacks", () => {
     );
     vi.mocked(fetchGtPoolOverview).mockResolvedValue(gtOverview);
     vi.mocked(fetchKrakenSol).mockResolvedValue(makeSol());
+    vi.mocked(fetchCoinGeckoSolStats).mockResolvedValue(SOL_STATS);
     vi.mocked(fetchGtTrades).mockResolvedValue(makeTrades());
 
     const snapshot = await getMarketSnapshot({ nowMs: NOW_MS });
     expect(snapshot.meta.sources).toEqual({
       overview: "geckoterminal",
       solana: "kraken",
+      solanaStats: "coingecko",
       leaderboard: "geckoterminal",
     });
     expect(snapshot.token.priceUsd).toBe(0.0017626);
@@ -266,6 +305,7 @@ describe("getMarketSnapshot — overview fallbacks", () => {
     vi.mocked(fetchDexScreenerOverview).mockRejectedValue(new ProviderError("dexscreener", "DS down"));
     vi.mocked(fetchGtPoolOverview).mockRejectedValue(new ProviderError("geckoterminal", "GT down"));
     vi.mocked(fetchKrakenSol).mockResolvedValue(makeSol());
+    vi.mocked(fetchCoinGeckoSolStats).mockResolvedValue(SOL_STATS);
     vi.mocked(fetchGtTrades).mockResolvedValue(makeTrades());
 
     let caught: unknown;
@@ -300,6 +340,7 @@ describe("getMarketSnapshot — cache and mock mode", () => {
       expect(second.meta.sources).toEqual({
         overview: "dexscreener",
         solana: "kraken",
+        solanaStats: "coingecko",
         leaderboard: "geckoterminal",
       });
       expect(second.meta.warnings).toContain("DexScreener 暂时不可用，代币价格正在使用缓存数据。");
@@ -309,6 +350,7 @@ describe("getMarketSnapshot — cache and mock mode", () => {
       );
       expect(second.token.priceUsd).toBe(0.0017626);
       expect(second.solana?.priceUsd).toBe(61.25);
+      expect(second.solana?.marketCapUsd).toBe(SOL_STATS.marketCapUsd);
       expect(second.leaderboard?.byVolume).toHaveLength(3);
     } finally {
       vi.useRealTimers();
@@ -334,6 +376,52 @@ describe("getMarketSnapshot — cache and mock mode", () => {
       vi.setSystemTime(NOW_MS + 130_000);
       await getMarketSnapshot({ nowMs: NOW_MS + 130_000 });
       expect(fetchGtTrades).toHaveBeenCalledTimes(2);
+      expect(fetchCoinGeckoSolStats).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("caches the slow-moving SOL stats longer than spot prices", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(NOW_MS);
+      setupHappyPath();
+      await getMarketSnapshot({ nowMs: NOW_MS });
+      expect(fetchCoinGeckoSolStats).toHaveBeenCalledTimes(1);
+
+      vi.setSystemTime(NOW_MS + 60_000);
+      await getMarketSnapshot({ nowMs: NOW_MS + 60_000 });
+      expect(fetchKrakenSol).toHaveBeenCalledTimes(2);
+      expect(fetchCoinGeckoSolStats).toHaveBeenCalledTimes(1);
+
+      vi.setSystemTime(NOW_MS + 5 * 60_000 + 1_000);
+      await getMarketSnapshot({ nowMs: NOW_MS + 5 * 60_000 + 1_000 });
+      expect(fetchCoinGeckoSolStats).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("serves stale cached SOL stats with a warning when CoinGecko starts failing", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(NOW_MS);
+      setupHappyPath();
+      const first = await getMarketSnapshot({ nowMs: NOW_MS });
+      expect(first.solana?.marketCapUsd).toBe(SOL_STATS.marketCapUsd);
+
+      vi.setSystemTime(NOW_MS + 6 * 60_000);
+      vi.mocked(fetchCoinGeckoSolStats).mockRejectedValue(
+        new ProviderError("coingecko", "coingecko 返回 HTTP 429"),
+      );
+      const second = await getMarketSnapshot({ nowMs: NOW_MS + 6 * 60_000 });
+      expect(second.solana?.change24hPct).toBe(SOL_STATS.change24hPct);
+      expect(second.solana?.marketCapUsd).toBe(SOL_STATS.marketCapUsd);
+      expect(second.meta.sources.solanaStats).toBe("coingecko");
+      expect(second.meta.warnings).toContain(
+        "CoinGecko 暂时不可用，SOL 24 小时涨跌与市值正在使用缓存数据。",
+      );
     } finally {
       vi.useRealTimers();
     }
@@ -347,6 +435,7 @@ describe("getMarketSnapshot — cache and mock mode", () => {
     expect(snapshot.meta.sources).toEqual({
       overview: "mock",
       solana: "mock",
+      solanaStats: "mock",
       leaderboard: "mock",
     });
     expect(snapshot.leaderboard?.source).toBe("mock");
@@ -356,5 +445,6 @@ describe("getMarketSnapshot — cache and mock mode", () => {
     expect(fetchGtTrades).not.toHaveBeenCalled();
     expect(fetchKrakenSol).not.toHaveBeenCalled();
     expect(fetchCoinbaseSol).not.toHaveBeenCalled();
+    expect(fetchCoinGeckoSolStats).not.toHaveBeenCalled();
   });
 });

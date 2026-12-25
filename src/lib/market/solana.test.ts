@@ -2,8 +2,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProviderError } from "./http";
 import {
   fetchCoinbaseSol,
+  fetchCoinGeckoSolStats,
   fetchKrakenSol,
   parseCoinbaseTicker,
+  parseCoinGeckoSimplePrice,
   parseKrakenTicker,
   type KrakenTickerPayload,
 } from "./solana";
@@ -65,6 +67,50 @@ describe("parseCoinbaseTicker", () => {
   });
 });
 
+describe("parseCoinGeckoSimplePrice", () => {
+  it("reads the rolling 24h change and market cap for solana", () => {
+    expect(
+      parseCoinGeckoSimplePrice({
+        solana: {
+          usd: 61.89,
+          usd_market_cap: 36_934_535_108.73,
+          usd_24h_change: 2.727878251948441,
+        },
+      }),
+    ).toEqual({
+      change24hPct: 2.727878251948441,
+      marketCapUsd: 36_934_535_108.73,
+    });
+  });
+
+  it("keeps one valid stat when the other is missing", () => {
+    expect(parseCoinGeckoSimplePrice({ solana: { usd_24h_change: -3.5 } })).toEqual({
+      change24hPct: -3.5,
+      marketCapUsd: null,
+    });
+    expect(
+      parseCoinGeckoSimplePrice({ solana: { usd_market_cap: 30_000_000_000 } }),
+    ).toEqual({
+      change24hPct: null,
+      marketCapUsd: 30_000_000_000,
+    });
+  });
+
+  it("throws a ProviderError on errors and unusable payloads", () => {
+    expect(() => parseCoinGeckoSimplePrice({ status: { error_code: 429 } })).toThrow(
+      ProviderError,
+    );
+    expect(() => parseCoinGeckoSimplePrice(null)).toThrow(ProviderError);
+    expect(() => parseCoinGeckoSimplePrice({ solana: {} })).toThrow(ProviderError);
+    expect(() =>
+      parseCoinGeckoSimplePrice({ solana: { usd_24h_change: "nope", usd_market_cap: 0 } }),
+    ).toThrow(ProviderError);
+    expect(() =>
+      parseCoinGeckoSimplePrice({ solana: { usd_24h_change: Number.NaN, usd_market_cap: -1 } }),
+    ).toThrow(ProviderError);
+  });
+});
+
 describe("fetch helpers", () => {
   it("fetchKrakenSol requests the SOL/USD ticker and parses the response", async () => {
     const fetchMock = vi.fn(async (_input: RequestInfo | URL) =>
@@ -92,9 +138,25 @@ describe("fetch helpers", () => {
     );
   });
 
+  it("fetchCoinGeckoSolStats requests rolling 24h change and market cap", async () => {
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL) =>
+      jsonResponse({
+        solana: { usd: 61.89, usd_market_cap: 36_934_535_108.73, usd_24h_change: 2.73 },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const stats = await fetchCoinGeckoSolStats();
+    expect(stats).toEqual({ change24hPct: 2.73, marketCapUsd: 36_934_535_108.73 });
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
+      "https://api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=usd&include_24hr_change=true&include_market_cap=true",
+    );
+  });
+
   it("surfaces HTTP failures as ProviderError", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ message: "down" }, false, 503)));
     await expect(fetchKrakenSol()).rejects.toBeInstanceOf(ProviderError);
     await expect(fetchCoinbaseSol()).rejects.toBeInstanceOf(ProviderError);
+    await expect(fetchCoinGeckoSolStats()).rejects.toBeInstanceOf(ProviderError);
   });
 });

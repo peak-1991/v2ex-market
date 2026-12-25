@@ -142,6 +142,30 @@ export function readCrawlConfig(env: CrawlEnv = process.env): CrawlConfig {
   };
 }
 
+let localNextCrawlAttemptAtMs = 0;
+
+/**
+ * Isolate-local throttle for the automatic crawl piggybacked on `/api/market`.
+ * Without this, every 30s poll would execute the D1 cooldown / backoff queries
+ * even when no batch can run. With it, each isolate touches D1 for scheduling
+ * at most once per `V2EX_CRAWL_INTERVAL_SECONDS` (the D1 `last_run_at` claim
+ * still guards against concurrent isolates).
+ */
+export function shouldAttemptScheduledCrawl(
+  nowMs: number = Date.now(),
+  env: CrawlEnv = process.env,
+): boolean {
+  if (nowMs < localNextCrawlAttemptAtMs) return false;
+  const cfg = readCrawlConfig(env);
+  localNextCrawlAttemptAtMs = nowMs + cfg.intervalMs;
+  return true;
+}
+
+/** Reset the isolate-local automatic crawl throttle (tests only). */
+export function resetScheduledCrawlThrottle(): void {
+  localNextCrawlAttemptAtMs = 0;
+}
+
 function shortError(error: unknown): string {
   if (error instanceof Error) return error.message.slice(0, 200);
   return String(error).slice(0, 200);

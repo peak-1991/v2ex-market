@@ -19,8 +19,11 @@ import {
 } from "@/components/ui/tooltip";
 import {
   formatClock,
+  formatCompactUsd,
   formatDateTime,
+  formatFullUsd,
   formatInteger,
+  formatPct,
   formatPriceUsd,
   formatShortDateTime,
   formatSignedUsd,
@@ -101,6 +104,36 @@ async function fetchSnapshot(url: string): Promise<MarketSnapshot> {
 function toneClass(value: number): string {
   if (value === 0) return "delta-flat";
   return value > 0 ? "delta-up" : "delta-down";
+}
+
+function PriceStats({
+  change24hPct,
+  marketCapUsd,
+}: {
+  change24hPct: number | null;
+  marketCapUsd: number | null;
+}) {
+  return (
+    <div className="price-card-stats">
+      <span className="price-stat">
+        <span className="price-stat-label">24h 涨跌</span>
+        <span
+          className={`price-stat-value${change24hPct == null ? "" : ` ${toneClass(change24hPct)}`}`}
+        >
+          {formatPct(change24hPct)}
+        </span>
+      </span>
+      <span className="price-stat">
+        <span className="price-stat-label">市值</span>
+        <span
+          className="price-stat-value"
+          title={marketCapUsd == null ? undefined : `当前市值 ${formatFullUsd(marketCapUsd)}`}
+        >
+          {formatCompactUsd(marketCapUsd)}
+        </span>
+      </span>
+    </div>
+  );
 }
 
 type BoardKey = "byVolume" | "byBuy" | "bySell";
@@ -336,6 +369,7 @@ function PageFooter({ snapshot }: { snapshot: MarketSnapshot | null }) {
   const ids = [
     snapshot?.meta.sources.overview,
     snapshot?.meta.sources.solana,
+    snapshot?.meta.sources.solanaStats,
     snapshot?.meta.sources.leaderboard,
   ].filter((id): id is ProviderId => Boolean(id));
   const sources = [...new Set(ids)].map(providerLabel);
@@ -349,8 +383,8 @@ function PageFooter({ snapshot }: { snapshot: MarketSnapshot | null }) {
       <p>
         {sources.length > 0
           ? `本次数据来源：${sources.join(" · ")}。`
-          : "数据来源：GeckoTerminal（主池成交与龙虎榜）、DexScreener（代币价格）、Kraken / Coinbase（SOL 价格）。"}
-        龙虎榜统计主池近 24 小时成交并按交易钱包地址聚合；价格与榜单每 30 秒刷新，时间均为北京时间（UTC+8）。
+          : "数据来源：GeckoTerminal（主池成交与龙虎榜）、DexScreener（代币价格、24h 涨跌与市值）、Kraken / Coinbase（SOL 价格）、CoinGecko（SOL 24h 涨跌与市值）。"}
+        龙虎榜统计主池近 24 小时成交并按交易钱包地址聚合；价格与榜单每 30 秒刷新，SOL 24h 涨跌与市值约每 5 分钟更新，时间均为北京时间（UTC+8）。
       </p>
       <p>本页面不提供投资建议，数字资产价格波动较大，请自行研究并注意风险。</p>
     </footer>
@@ -787,6 +821,10 @@ export function MarketDashboard({
                         <span aria-hidden="true">·</span>
                         <span>来源 {providerLabel(snapshot.meta.sources.overview)}</span>
                       </div>
+                      <PriceStats
+                        change24hPct={token.change24hPct}
+                        marketCapUsd={token.marketCapUsd ?? token.fdvUsd}
+                      />
                     </div>
                   </GlassCard>
 
@@ -813,7 +851,20 @@ export function MarketDashboard({
                           <div className="price-card-value">{formatPriceUsd(solana.priceUsd)}</div>
                           <div className="price-card-meta">
                             <span>来源 {providerLabel(solana.source)}</span>
+                            {snapshot.meta.sources.solanaStats &&
+                            snapshot.meta.sources.solanaStats !== solana.source ? (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span>
+                                  24h/市值 {providerLabel(snapshot.meta.sources.solanaStats)}
+                                </span>
+                              </>
+                            ) : null}
                           </div>
+                          <PriceStats
+                            change24hPct={solana.change24hPct}
+                            marketCapUsd={solana.marketCapUsd}
+                          />
                         </>
                       ) : (
                         <div className="price-card-unavailable">

@@ -1,6 +1,6 @@
 import { MarketDataError, getMarketSnapshot } from "@/lib/market/service";
 import type { ApiErrorBody } from "@/lib/market/types";
-import { runCrawlBatch } from "@/lib/v2ex-wallets/crawler";
+import { runCrawlBatch, shouldAttemptScheduledCrawl } from "@/lib/v2ex-wallets/crawler";
 import { enrichSnapshotWithV2exUsernames } from "@/lib/v2ex-wallets/enrich";
 import { getV2exRuntime } from "@/lib/v2ex-wallets/runtime";
 
@@ -14,19 +14,22 @@ export async function GET() {
     const snapshot = await enrichSnapshotWithV2exUsernames(rawSnapshot, db);
 
     // Piggyback the slow V2EX wallet crawl on normal market refreshes. The
-    // crawler enforces its own cooldown/budgets in D1, so most calls return
-    // immediately without any outbound request. Skipped in mock/demo mode.
-    if (db && !rawSnapshot.meta.mock) {
+    // isolate-local throttle skips D1 entirely on between-batch polls, and the
+    // D1 slot claim guards across isolates. Skipped in mock/demo mode.
+    if (db && !rawSnapshot.meta.mock && shouldAttemptScheduledCrawl()) {
       waitUntil(runCrawlBatch(db, { env: process.env }));
     }
 
     const sources = [
-      snapshot.meta.sources.overview,
-      snapshot.meta.sources.solana,
-      snapshot.meta.sources.leaderboard,
-    ]
-      .filter(Boolean)
-      .join(",");
+      ...new Set(
+        [
+          snapshot.meta.sources.overview,
+          snapshot.meta.sources.solana,
+          snapshot.meta.sources.solanaStats,
+          snapshot.meta.sources.leaderboard,
+        ].filter(Boolean),
+      ),
+    ].join(",");
 
     return Response.json(snapshot, {
       headers: {

@@ -5,6 +5,8 @@ import type { MarketSnapshot, TokenOverview, TraderRankEntry } from "./types";
 
 const MOCK_PRICE = 0.0017626;
 const MOCK_SOL_PRICE = 61.25;
+const MOCK_SOL_CHANGE_24H_PCT = 2.73;
+const MOCK_SOL_MARKET_CAP_USD = 36_934_535_108.73;
 const MOCK_NOW_FALLBACK = 1_798_176_000;
 const BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 
@@ -181,11 +183,18 @@ export function getMockSnapshot(nowMs = Date.now()): MarketSnapshot {
     solana: {
       priceUsd: MOCK_SOL_PRICE,
       source: "mock",
+      change24hPct: MOCK_SOL_CHANGE_24H_PCT,
+      marketCapUsd: MOCK_SOL_MARKET_CAP_USD,
     },
     leaderboard,
     meta: {
       generatedAt: nowIso,
-      sources: { overview: "mock", solana: "mock", leaderboard: "mock" },
+      sources: {
+        overview: "mock",
+        solana: "mock",
+        solanaStats: "mock",
+        leaderboard: "mock",
+      },
       warnings: ["当前为本地演示数据（MARKET_DATA_MODE=mock），不代表真实行情。"],
       mock: true,
     },

@@ -33,16 +33,24 @@ describe("getMockSnapshot", () => {
     expect(first.meta.sources).toEqual({
       overview: "mock",
       solana: "mock",
+      solanaStats: "mock",
       leaderboard: "mock",
     });
     expect(first.meta.warnings[0]).toContain("演示数据");
   });
 
-  it("exposes current prices only (no chart payload)", () => {
+  it("exposes current prices plus 24h change and market cap (no chart payload)", () => {
     const snapshot = getMockSnapshot(NOW_MS);
     expect(snapshot.token.priceUsd).toBe(0.0017626);
     expect(snapshot.token.priceSol).toBeCloseTo(0.0017626 / 61.25, 12);
-    expect(snapshot.solana).toEqual({ priceUsd: 61.25, source: "mock" });
+    expect(snapshot.token.change24hPct).toBe(5.42);
+    expect(snapshot.token.marketCapUsd).toBe(1762635.18);
+    expect(snapshot.solana).toEqual({
+      priceUsd: 61.25,
+      source: "mock",
+      change24hPct: 2.73,
+      marketCapUsd: 36_934_535_108.73,
+    });
     expect("chart" in snapshot).toBe(false);
   });
 

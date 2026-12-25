@@ -5,6 +5,7 @@ export const PROVIDER_LABELS: Record<ProviderId, string> = {
   dexscreener: "DexScreener",
   kraken: "Kraken",
   coinbase: "Coinbase",
+  coingecko: "CoinGecko",
   mock: "演示数据",
 };
 

@@ -46,7 +46,7 @@ interface CountRow {
 // Bound wallet mapping
 // ---------------------------------------------------------------------------
 
-/** Load the full wallet -> V2EX username map (the table stays small). */
+/** Load the full wallet -> V2EX username map (diagnostics / tests only). */
 export async function loadBoundWalletMap(db: D1DatabaseLike): Promise<Map<string, string>> {
   const { results } = await db
     .prepare("SELECT wallet_address, username FROM v2ex_bound_wallets")
@@ -54,6 +54,32 @@ export async function loadBoundWalletMap(db: D1DatabaseLike): Promise<Map<string
   const map = new Map<string, string>();
   for (const row of results ?? []) {
     if (row.wallet_address && row.username) map.set(row.wallet_address, row.username);
+  }
+  return map;
+}
+
+const LOOKUP_CHUNK_SIZE = 40;
+
+/**
+ * Look up only the wallet addresses present in a snapshot. Avoids full-table
+ * scans so D1 rows read stay bounded by the (<= 30) leaderboard wallets.
+ */
+export async function lookupBoundWallets(
+  db: D1DatabaseLike,
+  addresses: string[],
+): Promise<Map<string, string>> {
+  const unique = Array.from(new Set(addresses.filter((address) => typeof address === "string" && address.length > 0)));
+  const map = new Map<string, string>();
+  for (let offset = 0; offset < unique.length; offset += LOOKUP_CHUNK_SIZE) {
+    const chunk = unique.slice(offset, offset + LOOKUP_CHUNK_SIZE);
+    const placeholders = chunk.map((_, index) => `?${index + 1}`).join(", ");
+    const { results } = await db
+      .prepare(`SELECT wallet_address, username FROM v2ex_bound_wallets WHERE wallet_address IN (${placeholders})`)
+      .bind(...chunk)
+      .all<BoundWalletRow>();
+    for (const row of results ?? []) {
+      if (row.wallet_address && row.username) map.set(row.wallet_address, row.username);
+    }
   }
   return map;
 }
@@ -104,21 +130,37 @@ export async function deleteBoundWalletOwnedBy(
 // Crawl queue
 // ---------------------------------------------------------------------------
 
-/** Queue usernames for a slow member-page check. Existing rows are kept as-is. */
+const QUEUE_INSERT_CHUNK_ROWS = 15;
+
+/**
+ * Queue usernames for a slow member-page check. Existing rows are kept as-is.
+ * Uses multi-row INSERT OR IGNORE chunks (15 rows * 5 bound params = 75, under
+ * D1's 100 bound-parameter limit) to reduce D1 round-trips per discovery page.
+ */
 export async function queueMembers(
   db: D1DatabaseLike,
   members: QueueMemberInput[],
   nowIso: string,
 ): Promise<number> {
   let queued = 0;
-  for (const member of members) {
+  for (let offset = 0; offset < members.length; offset += QUEUE_INSERT_CHUNK_ROWS) {
+    const chunk = members.slice(offset, offset + QUEUE_INSERT_CHUNK_ROWS);
+    const params: unknown[] = [];
+    const values: string[] = [];
+    for (const member of chunk) {
+      const base = params.length;
+      values.push(
+        `(?${base + 1}, 'pending', ?${base + 2}, ?${base + 3}, ?${base + 4}, 0, ?${base + 5}, ?${base + 5})`,
+      );
+      params.push(member.username, member.priority, member.source, member.discoveredFrom, nowIso);
+    }
     const result = await db
       .prepare(
         `INSERT OR IGNORE INTO v2ex_wallet_crawl_members
            (username, status, priority, source, discovered_from, attempts, created_at, updated_at)
-         VALUES (?1, 'pending', ?2, ?3, ?4, 0, ?5, ?5)`,
+         VALUES ${values.join(", ")}`,
       )
-      .bind(member.username, member.priority, member.source, member.discoveredFrom, nowIso)
+      .bind(...params)
       .run();
     queued += result.meta?.changes ?? 0;
   }

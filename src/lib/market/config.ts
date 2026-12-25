@@ -18,6 +18,11 @@ export const CACHE_STALE_MS = 30 * 60_000;
  * slowly, so it is cached a little longer than the spot price.
  */
 export const LEADERBOARD_CACHE_TTL_MS = 120_000;
+/**
+ * SOL 24h change and market cap move slowly; a 5-minute cache keeps the
+ * supplementary CoinGecko call to at most 12 requests/hour per isolate.
+ */
+export const SOL_STATS_CACHE_TTL_MS = 5 * 60_000;
 export const REQUEST_TIMEOUT_MS = 8_000;
 export const CLIENT_REFRESH_MS = 30_000;
 
