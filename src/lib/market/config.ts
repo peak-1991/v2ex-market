@@ -1,3 +1,5 @@
+import type { LeaderboardRangeKey } from "./types";
+
 /** V2EX (V2EX) on Solana — verified against GeckoTerminal and Solscan. */
 export const DEFAULT_V2EX_MINT = "9raUVuzeWUk53co63M4WXLWPWE4Xc6Lpn7RS9dnkpump";
 
@@ -34,6 +36,64 @@ export const LEADERBOARD_TRADE_CAP = 300;
 export const LEADERBOARD_WINDOW_SECONDS = 24 * 60 * 60;
 export const LEADERBOARD_WINDOW_LABEL = "近 24 小时";
 export const LEADERBOARD_LIMIT = 10;
+
+export interface LeaderboardRangeConfig {
+  key: LeaderboardRangeKey;
+  /** Full label used in headings, badges and warnings. */
+  label: string;
+  /** Compact label for the window switcher. */
+  shortLabel: string;
+  seconds: number;
+  /**
+   * False for the live 24h board (RPC + D1 sync); true for windows settled
+   * once a day at 08:00 Beijing time from D1 trade history.
+   */
+  daily: boolean;
+}
+
+export const LEADERBOARD_RANGES: readonly LeaderboardRangeConfig[] = [
+  { key: "24h", label: "近 24 小时", shortLabel: "24 小时", seconds: 86_400, daily: false },
+  { key: "7d", label: "近 7 天", shortLabel: "7 天", seconds: 7 * 86_400, daily: true },
+  { key: "30d", label: "近 1 个月", shortLabel: "1 个月", seconds: 30 * 86_400, daily: true },
+  { key: "180d", label: "近半年", shortLabel: "半年", seconds: 180 * 86_400, daily: true },
+  { key: "365d", label: "近一年", shortLabel: "一年", seconds: 365 * 86_400, daily: true },
+];
+export const DEFAULT_LEADERBOARD_RANGE: LeaderboardRangeKey = "24h";
+
+export function parseLeaderboardRange(value: string | null | undefined): LeaderboardRangeKey {
+  const key = value?.trim().toLowerCase();
+  const match = LEADERBOARD_RANGES.find((range) => range.key === key);
+  return match ? match.key : DEFAULT_LEADERBOARD_RANGE;
+}
+
+export function getLeaderboardRange(key: string | null | undefined): LeaderboardRangeConfig {
+  const normalized = parseLeaderboardRange(key);
+  return LEADERBOARD_RANGES.find((range) => range.key === normalized) ?? LEADERBOARD_RANGES[0]!;
+}
+
+/**
+ * Daily long-range snapshots settle at 08:00 Beijing time. Asia/Shanghai is a
+ * fixed UTC+8 offset with no DST, so 08:00 Beijing is exactly 00:00 UTC and
+ * the latest boundary is simply the current UTC midnight.
+ */
+export function dailySnapshotBoundarySec(nowMs: number): number {
+  const nowSec = Math.floor(nowMs / 1000);
+  return Math.floor(nowSec / 86_400) * 86_400;
+}
+
+/** How long a computed daily snapshot bundle is reused in isolate memory. */
+export const LEADERBOARD_SNAPSHOT_CACHE_TTL_MS = 5 * 60_000;
+/**
+ * How long a chain sync result is reused in isolate memory. Concurrent
+ * requests and SSR + poll bursts share one RPC sync instead of each polling
+ * the public nodes.
+ */
+export const CHAIN_SYNC_CACHE_TTL_MS = 15_000;
+/**
+ * Trade rows are kept for 366 days: the 365-day daily snapshot is cut at the
+ * last 08:00 boundary, so its window can reach back almost 366 days from now.
+ */
+export const TRADE_RETENTION_SECONDS = 366 * 24 * 60 * 60;
 
 /**
  * Free public Solana JSON-RPC endpoints used for the primary leaderboard

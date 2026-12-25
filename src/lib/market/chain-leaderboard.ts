@@ -3,6 +3,7 @@ import {
   LEADERBOARD_WINDOW_SECONDS,
   RPC_SCAN_RETENTION_BUFFER_SECONDS,
   RPC_SIGNATURE_FETCH_LIMIT,
+  TRADE_RETENTION_SECONDS,
 } from "./config";
 import type { RawTrade } from "./geckoterminal";
 import { ProviderError, shortError } from "./http";
@@ -15,7 +16,7 @@ import {
   pruneTradeScans,
   type ScannedPoolTrade,
 } from "./trade-store";
-import type { Leaderboard } from "./types";
+import type { Leaderboard, LeaderboardRangeKey } from "./types";
 
 export interface ChainSyncOptions {
   nowMs?: number;
@@ -88,7 +89,10 @@ export async function syncPoolTrades(
     }
   }
 
-  await pruneTradeScans(db, pool, sinceSec - RPC_SCAN_RETENTION_BUFFER_SECONDS);
+  await pruneTradeScans(db, pool, {
+    scanBeforeSec: sinceSec - RPC_SCAN_RETENTION_BUFFER_SECONDS,
+    tradeBeforeSec: nowSec - TRADE_RETENTION_SECONDS,
+  });
 
   return {
     signaturesInWindow: inWindow.length,
@@ -140,16 +144,27 @@ export async function loadChainTrades(
   return { trades, remaining, truncated, syncError };
 }
 
+export interface ChainLeaderboardOptions {
+  truncated?: boolean;
+  windowKey?: LeaderboardRangeKey;
+  windowSeconds?: number;
+  windowLabel?: string;
+  asOf?: string | null;
+  daily?: boolean;
+  complete?: boolean;
+}
+
 /**
  * Converts on-chain SOL quote volumes to USD with the current SOL/USD price
  * and aggregates the three boards. A single price multiplier preserves the
  * ordering exactly (every trade is SOL-denominated); absolute USD values are
- * an approximation of the price at execution time.
+ * an approximation of the price at execution time. Passing `solPriceUsd = 1`
+ * yields SOL-denominated boards, which is how daily snapshots are stored.
  */
 export function buildChainLeaderboard(
   trades: ScannedPoolTrade[],
   solPriceUsd: number,
-  options: { truncated?: boolean } = {},
+  options: ChainLeaderboardOptions = {},
 ): Leaderboard {
   const raw: RawTrade[] = trades.map((trade) => ({
     address: trade.wallet,
@@ -161,6 +176,12 @@ export function buildChainLeaderboard(
   const board = buildLeaderboard(raw, {
     source: "solana-rpc",
     tradeCap: Number.POSITIVE_INFINITY,
+    windowKey: options.windowKey,
+    windowSeconds: options.windowSeconds,
+    windowLabel: options.windowLabel,
+    asOf: options.asOf,
+    daily: options.daily,
+    complete: options.complete,
   });
   return { ...board, truncated: Boolean(options.truncated) };
 }

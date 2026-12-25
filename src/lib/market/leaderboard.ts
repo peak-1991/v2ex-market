@@ -5,7 +5,12 @@ import {
   LEADERBOARD_WINDOW_SECONDS,
 } from "./config";
 import type { RawTrade } from "./geckoterminal";
-import type { Leaderboard, ProviderId, TraderRankEntry } from "./types";
+import type {
+  Leaderboard,
+  LeaderboardRangeKey,
+  ProviderId,
+  TraderRankEntry,
+} from "./types";
 
 interface WalletAggregate {
   address: string;
@@ -18,8 +23,15 @@ interface WalletAggregate {
 
 export interface BuildLeaderboardOptions {
   limit?: number;
+  windowKey?: LeaderboardRangeKey;
   windowSeconds?: number;
   windowLabel?: string;
+  /** Daily snapshot boundary (ISO 8601) for daily-settled windows. */
+  asOf?: string | null;
+  /** True when the board comes from a daily 08:00 snapshot. */
+  daily?: boolean;
+  /** False when synced history does not cover the whole window yet. */
+  complete?: boolean;
   /** Number of raw trades the upstream returned; reaching the cap means older trades may be missing. */
   tradeCap?: number;
   source?: ProviderId;
@@ -138,8 +150,12 @@ export function buildLeaderboard(
   );
 
   return {
+    windowKey: options.windowKey ?? "24h",
     windowLabel: options.windowLabel ?? LEADERBOARD_WINDOW_LABEL,
     windowSeconds: options.windowSeconds ?? LEADERBOARD_WINDOW_SECONDS,
+    ...(options.asOf !== undefined ? { asOf: options.asOf } : {}),
+    ...(options.daily !== undefined ? { daily: options.daily } : {}),
+    ...(options.complete !== undefined ? { complete: options.complete } : {}),
     limit,
     tradeCount: validTradeCount,
     walletCount: wallets.size,

@@ -1,6 +1,11 @@
 import { DEFAULT_SOLANA_RPC_URLS, RPC_REQUEST_TIMEOUT_MS, SOL_MINT } from "./config";
 import { isSolanaAddress } from "./geckoterminal";
-import { ProviderError, UPSTREAM_USER_AGENT, shortError } from "./http";
+import {
+  ProviderError,
+  UPSTREAM_USER_AGENT,
+  parseRetryAfter,
+  shortError,
+} from "./http";
 
 /**
  * Direct on-chain pool trade source using free public Solana JSON-RPC.
@@ -81,12 +86,51 @@ interface RpcSignatureEntry {
 
 let rpcRequestId = 0;
 
+/** Cool-down after a node rate-limits (429) or misbehaves (5xx). */
+const RPC_RATE_LIMIT_COOLDOWN_MS = 30_000;
+const RPC_ERROR_COOLDOWN_MS = 10_000;
+const MAX_RPC_NODE_COOLDOWN_MS = 10 * 60_000;
+
+/**
+ * Per-node cool-downs. Public Solana RPC nodes are shared and rate-limited;
+ * retrying a 429'd node first on every request keeps it throttled. Once a
+ * node answers 429 (or 5xx) it is skipped here and requests go straight to
+ * the next URL until the cool-down (honoring `Retry-After`) expires.
+ */
+const rpcNodeCooldowns = new Map<string, number>();
+
+/** Test helper: forget every RPC node cool-down. */
+export function clearRpcNodeCooldowns(): void {
+  rpcNodeCooldowns.clear();
+}
+
+function isNodeCooling(url: string, nowMs: number): boolean {
+  const until = rpcNodeCooldowns.get(url);
+  if (until === undefined) return false;
+  if (until <= nowMs) {
+    rpcNodeCooldowns.delete(url);
+    return false;
+  }
+  return true;
+}
+
+function coolDownNode(url: string, ms: number, nowMs: number = Date.now()): void {
+  const duration = Math.min(MAX_RPC_NODE_COOLDOWN_MS, Math.max(1_000, ms));
+  const until = nowMs + duration;
+  const current = rpcNodeCooldowns.get(url) ?? 0;
+  if (until > current) rpcNodeCooldowns.set(url, until);
+}
+
 function hostOf(url: string): string {
   try {
     return new URL(url).host;
   } catch {
     return url;
   }
+}
+
+function isRateLimitMessage(message: string): boolean {
+  return /rate limit|too many requests|限流|请求过于频繁/i.test(message);
 }
 
 async function rpcCall<T>(
@@ -96,9 +140,18 @@ async function rpcCall<T>(
 ): Promise<T> {
   const urls = options.rpcUrls?.length ? options.rpcUrls : DEFAULT_SOLANA_RPC_URLS;
   const fetchImpl = options.fetchImpl ?? fetch;
+  const nowMs = Date.now();
+  const cooling = urls.filter((url) => isNodeCooling(url, nowMs));
+  const available = urls.filter((url) => !cooling.includes(url));
+  if (available.length === 0) {
+    throw new ProviderError(
+      "solana-rpc",
+      `Solana RPC 请求失败（所有节点均在限流冷却中：${cooling.map(hostOf).join("、") || "无可用节点"}）`,
+    );
+  }
   const errors: string[] = [];
 
-  for (const url of urls) {
+  for (const url of available) {
     const controller = new AbortController();
     const timeout = setTimeout(
       () => controller.abort(),
@@ -117,7 +170,16 @@ async function rpcCall<T>(
         cache: "no-store",
       });
       if (!response.ok) {
-        errors.push(`${hostOf(url)} HTTP ${response.status}`);
+        const retryAfterMs = parseRetryAfter(response.headers.get("retry-after"));
+        if (response.status === 429) {
+          coolDownNode(url, retryAfterMs ?? RPC_RATE_LIMIT_COOLDOWN_MS);
+          errors.push(`${hostOf(url)} HTTP 429（已限流）`);
+        } else {
+          if (response.status >= 500) {
+            coolDownNode(url, retryAfterMs ?? RPC_ERROR_COOLDOWN_MS);
+          }
+          errors.push(`${hostOf(url)} HTTP ${response.status}`);
+        }
         continue;
       }
       const payload = (await response.json()) as {
@@ -125,9 +187,11 @@ async function rpcCall<T>(
         error?: { code?: number; message?: string };
       };
       if (payload.error) {
-        errors.push(
-          `${hostOf(url)} ${payload.error.message ?? `RPC 错误 ${payload.error.code ?? ""}`}`.trim(),
-        );
+        const message = (payload.error.message ?? `RPC 错误 ${payload.error.code ?? ""}`).trim();
+        if (payload.error.code === 429 || isRateLimitMessage(message)) {
+          coolDownNode(url, RPC_RATE_LIMIT_COOLDOWN_MS);
+        }
+        errors.push(`${hostOf(url)} ${message}`.trim());
         continue;
       }
       if (payload.result === undefined) {
@@ -142,6 +206,9 @@ async function rpcCall<T>(
     }
   }
 
+  if (cooling.length > 0) {
+    errors.push(`冷却中节点：${cooling.map(hostOf).join("、")}`);
+  }
   throw new ProviderError(
     "solana-rpc",
     `Solana RPC 请求失败（${errors.join("；") || "无可用节点"}）`,

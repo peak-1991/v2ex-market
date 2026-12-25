@@ -1,3 +1,4 @@
+import { parseLeaderboardRange } from "@/lib/market/config";
 import { MarketDataError, getMarketSnapshot } from "@/lib/market/service";
 import type { ApiErrorBody } from "@/lib/market/types";
 import { runCrawlBatch, shouldAttemptScheduledCrawl } from "@/lib/v2ex-wallets/crawler";
@@ -26,7 +27,8 @@ function allowErrorDetail(request: Request): boolean {
 export async function GET(request: Request) {
   try {
     const { db, waitUntil } = await getV2exRuntime();
-    const rawSnapshot = await getMarketSnapshot({ db });
+    const range = parseLeaderboardRange(new URL(request.url).searchParams.get("range"));
+    const rawSnapshot = await getMarketSnapshot({ db, range });
     const snapshot = await enrichSnapshotWithV2exUsernames(rawSnapshot, db);
 
     // Piggyback the slow V2EX wallet crawl on normal market refreshes. The

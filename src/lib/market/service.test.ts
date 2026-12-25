@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { D1DatabaseLike } from "../v2ex-wallets/d1";
+import { createTestD1, type TestD1 } from "../v2ex-wallets/testing";
 import { clearMarketCache } from "./cache";
-import type { ScannedPoolTrade } from "./trade-store";
+import { dailySnapshotBoundarySec } from "./config";
+import { insertTradeScans, type ScannedPoolTrade } from "./trade-store";
 import { ProviderError } from "./http";
 import type { RawTrade } from "./geckoterminal";
 import type { SolanaSpotPrice, TokenOverview } from "./types";
@@ -666,5 +668,273 @@ describe("getMarketSnapshot — on-chain leaderboard (D1)", () => {
     expect(snapshot.solana).toBeNull();
     expect(snapshot.meta.sources.leaderboard).toBe("solana-rpc");
     expect(snapshot.leaderboard?.totalVolumeUsd).toBeCloseTo(15 * solFromOverview, 6);
+  });
+
+  it("shares one chain sync across requests inside the 15s cache window", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(NOW_MS);
+      setupHappyPath();
+      vi.mocked(loadChainTrades).mockResolvedValue({
+        trades: makeChainTrades(),
+        remaining: 0,
+        truncated: false,
+        syncError: null,
+      });
+
+      await getMarketSnapshot({ nowMs: NOW_MS, db: FAKE_DB });
+      await getMarketSnapshot({ nowMs: NOW_MS, db: FAKE_DB });
+      expect(loadChainTrades).toHaveBeenCalledTimes(1);
+
+      vi.setSystemTime(NOW_MS + 16_000);
+      await getMarketSnapshot({ nowMs: NOW_MS + 16_000, db: FAKE_DB });
+      expect(loadChainTrades).toHaveBeenCalledTimes(2);
+      // Price requests keep their own 45s cache independent of the chain sync cache.
+      expect(fetchJupiterOverview).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("getMarketSnapshot — long-range daily leaderboards", () => {
+  let database: TestD1 | null = null;
+  const BOUNDARY_SEC = dailySnapshotBoundarySec(NOW_MS);
+  const BOUNDARY_ISO = new Date(BOUNDARY_SEC * 1000).toISOString();
+
+  function openDb(): TestD1 {
+    database = createTestD1();
+    return database;
+  }
+
+  function dayAgo(days: number): number {
+    return BOUNDARY_SEC - days * 86_400;
+  }
+
+  function chainTrade(
+    signature: string,
+    blockTime: number,
+    wallet: string,
+    side: "buy" | "sell",
+    quoteAmountSol: number,
+  ) {
+    return {
+      signature,
+      blockTime,
+      trade: {
+        signature,
+        blockTime,
+        wallet,
+        side,
+        baseAmount: 100,
+        quoteAmountSol,
+      },
+    };
+  }
+
+  afterEach(() => {
+    database?.close();
+    database = null;
+  });
+
+  it("serves a 7d board from the daily 08:00 snapshot built from D1 trades", async () => {
+    const db = openDb();
+    await insertTradeScans(
+      db,
+      POOL,
+      [
+        { signature: "scan-old", blockTime: dayAgo(8), trade: null },
+        chainTrade("t-1", BOUNDARY_SEC - 3_600, WALLET_A, "buy", 10),
+        chainTrade("t-2", dayAgo(3), WALLET_B, "sell", 4),
+        chainTrade("t-after", BOUNDARY_SEC + 60, WALLET_C, "buy", 100),
+      ],
+      new Date(NOW_MS).toISOString(),
+    );
+
+    setupHappyPath();
+    vi.mocked(loadChainTrades).mockResolvedValue({
+      trades: makeChainTrades(),
+      remaining: 0,
+      truncated: false,
+      syncError: null,
+    });
+
+    const snapshot = await getMarketSnapshot({ nowMs: NOW_MS, db, range: "7d" });
+
+    expect(snapshot.meta.leaderboardRange).toBe("7d");
+    expect(snapshot.meta.sources.leaderboard).toBe("solana-rpc");
+    expect(snapshot.meta.warnings).toEqual([]);
+    const board = snapshot.leaderboard;
+    expect(board).not.toBeNull();
+    if (!board) return;
+    expect(board).toMatchObject({
+      source: "solana-rpc",
+      windowKey: "7d",
+      windowLabel: "近 7 天",
+      windowSeconds: 7 * 86_400,
+      daily: true,
+      complete: true,
+      asOf: BOUNDARY_ISO,
+      tradeCount: 2,
+      walletCount: 2,
+      limit: 10,
+    });
+    expect(board.totalVolumeUsd).toBeCloseTo(14 * 61.25, 6);
+    expect(board.totalBuyVolumeUsd).toBeCloseTo(10 * 61.25, 6);
+    expect(board.totalSellVolumeUsd).toBeCloseTo(4 * 61.25, 6);
+    expect(board.byVolume.map((entry) => entry.address)).toEqual([WALLET_A, WALLET_B]);
+    expect(board.coverageFrom).toBe(new Date(dayAgo(3) * 1000).toISOString());
+    expect(board.coverageTo).toBe(new Date((BOUNDARY_SEC - 3_600) * 1000).toISOString());
+    expect(fetchGtTrades).not.toHaveBeenCalled();
+  });
+
+  it("warns when synced D1 history does not cover the requested window", async () => {
+    const db = openDb();
+    await insertTradeScans(
+      db,
+      POOL,
+      [chainTrade("t-recent", BOUNDARY_SEC - 3_600, WALLET_A, "buy", 2)],
+      new Date(NOW_MS).toISOString(),
+    );
+    setupHappyPath();
+    vi.mocked(loadChainTrades).mockResolvedValue({
+      trades: makeChainTrades(),
+      remaining: 0,
+      truncated: false,
+      syncError: null,
+    });
+
+    const snapshot = await getMarketSnapshot({ nowMs: NOW_MS, db, range: "30d" });
+
+    expect(snapshot.leaderboard?.windowKey).toBe("30d");
+    expect(snapshot.leaderboard?.complete).toBe(false);
+    expect(
+      snapshot.meta.warnings.some(
+        (warning) =>
+          warning.includes("近 1 个月龙虎榜的链上成交历史仍在累积") &&
+          warning.includes("已覆盖"),
+      ),
+    ).toBe(true);
+  });
+
+  it("keeps serving cached D1 history when the chain sync later fails", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(NOW_MS);
+      const db = openDb();
+      await insertTradeScans(
+        db,
+        POOL,
+        [chainTrade("t-recent", BOUNDARY_SEC - 3_600, WALLET_A, "buy", 2)],
+        new Date(NOW_MS).toISOString(),
+      );
+      setupHappyPath();
+      vi.mocked(loadChainTrades).mockResolvedValue({
+        trades: makeChainTrades(),
+        remaining: 0,
+        truncated: false,
+        syncError: null,
+      });
+
+      const first = await getMarketSnapshot({ nowMs: NOW_MS, db, range: "7d" });
+      expect(first.meta.warnings.some((warning) => warning.includes("链上 RPC"))).toBe(false);
+
+      // Expire the chain sync cache while keeping the daily snapshot cached.
+      vi.setSystemTime(NOW_MS + 16_000);
+      vi.mocked(loadChainTrades).mockRejectedValue(
+        new ProviderError("solana-rpc", "Solana RPC 请求失败"),
+      );
+      const second = await getMarketSnapshot({ nowMs: NOW_MS + 16_000, db, range: "7d" });
+      expect(second.leaderboard?.windowKey).toBe("7d");
+      expect(second.leaderboard?.tradeCount).toBe(1);
+      expect(
+        second.meta.warnings.some((warning) =>
+          warning.includes("链上 RPC 暂不可用，近 7 天龙虎榜来自 D1 每日 08:00 快照"),
+        ),
+      ).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("returns an unavailable long-range board with a warning when D1 fails", async () => {
+    setupHappyPath();
+    vi.mocked(loadChainTrades).mockResolvedValue({
+      trades: makeChainTrades(),
+      remaining: 0,
+      truncated: false,
+      syncError: null,
+    });
+    const brokenDb = {
+      prepare() {
+        throw new Error("D1 down");
+      },
+    } as unknown as D1DatabaseLike;
+
+    const snapshot = await getMarketSnapshot({ nowMs: NOW_MS, db: brokenDb, range: "7d" });
+
+    expect(snapshot.leaderboard).toBeNull();
+    expect(snapshot.meta.sources.leaderboard).toBeNull();
+    expect(
+      snapshot.meta.warnings.some((warning) => warning.includes("近 7 天龙虎榜数据暂不可用")),
+    ).toBe(true);
+    expect(snapshot.token.priceUsd).toBe(0.0017626);
+  });
+
+  it("returns null with a warning for long ranges when D1 is not bound", async () => {
+    setupHappyPath();
+
+    const snapshot = await getMarketSnapshot({ nowMs: NOW_MS, range: "365d" });
+
+    expect(snapshot.meta.leaderboardRange).toBe("365d");
+    expect(snapshot.leaderboard).toBeNull();
+    expect(snapshot.meta.sources.leaderboard).toBeNull();
+    expect(
+      snapshot.meta.warnings.some(
+        (warning) => warning.includes("近一年龙虎榜需要 D1") && warning.includes("未绑定 D1"),
+      ),
+    ).toBe(true);
+    expect(snapshot.token.priceUsd).toBe(0.0017626);
+    expect(fetchGtTrades).not.toHaveBeenCalled();
+  });
+
+  it("returns null with a warning when no SOL price is available for USD conversion", async () => {
+    const db = openDb();
+    setupHappyPath();
+    vi.mocked(fetchJupiterOverview).mockResolvedValue(makeOverview({ priceSol: null }));
+    vi.mocked(fetchJupiterSol).mockRejectedValue(new ProviderError("jupiter", "jupiter down"));
+    vi.mocked(fetchKrakenSol).mockRejectedValue(new ProviderError("kraken", "kraken down"));
+    vi.mocked(fetchCoinbaseSol).mockRejectedValue(new ProviderError("coinbase", "coinbase down"));
+    vi.mocked(fetchCoinPaprikaSolStats).mockResolvedValue(SOL_STATS);
+    vi.mocked(loadChainTrades).mockResolvedValue({
+      trades: makeChainTrades(),
+      remaining: 0,
+      truncated: false,
+      syncError: null,
+    });
+
+    const snapshot = await getMarketSnapshot({ nowMs: NOW_MS, db, range: "180d" });
+
+    expect(snapshot.leaderboard).toBeNull();
+    expect(snapshot.solana).toBeNull();
+    expect(
+      snapshot.meta.warnings.some((warning) =>
+        warning.includes("缺少 SOL 价格，无法折算近半年龙虎榜"),
+      ),
+    ).toBe(true);
+  });
+
+  it("relabels the demo snapshot for the requested range in mock mode", async () => {
+    vi.stubEnv("MARKET_DATA_MODE", "mock");
+
+    const snapshot = await getMarketSnapshot({ nowMs: NOW_MS, range: "180d" });
+
+    expect(snapshot.meta.mock).toBe(true);
+    expect(snapshot.meta.leaderboardRange).toBe("180d");
+    expect(snapshot.leaderboard?.windowKey).toBe("180d");
+    expect(snapshot.leaderboard?.windowLabel).toBe("近半年");
+    expect(snapshot.leaderboard?.daily).toBe(true);
+    expect(snapshot.leaderboard?.asOf).toBe(BOUNDARY_ISO);
+    expect(fetchJupiterOverview).not.toHaveBeenCalled();
   });
 });

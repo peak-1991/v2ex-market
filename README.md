@@ -1,8 +1,8 @@
 # V2EX 龙虎榜 · Solana 链上交易钱包排行
 
-非官方的 **$V2EX** 链上数据看板：页面以 **龙虎榜** 为主，抓取主池近 24 小时成交并按交易钱包聚合，分别给出 **交易量最多、买入最多、卖出最多** 的前 10 名；顶部展示 $V2EX 与 SOL 的当前价格、近 24 小时涨跌幅和当前市值，不包含行情图。使用 Next.js 构建，可直接部署到 **Cloudflare Workers**。
+非官方的 **$V2EX** 链上数据看板：页面以 **龙虎榜** 为主，按交易钱包聚合主池成交，分别给出 **交易量最多、买入最多、卖出最多** 的前 10 名；支持 **近 24 小时 / 近 7 天 / 近 1 个月 / 近半年 / 近一年** 五个统计区间（24 小时榜实时同步，长周期榜每天北京时间 08:00 统计一次）；顶部展示 $V2EX 与 SOL 的当前价格、近 24 小时涨跌幅和当前市值，不包含行情图。使用 Next.js 构建，可直接部署到 **Cloudflare Workers**。
 
-> 行情与链上数据全部来自免费公共 API：龙虎榜主池成交由 **Solana 公共 RPC** 直接读取链上 PumpSwap 交易并增量缓存到 Cloudflare D1（GeckoTerminal 作为兜底）；价格与指标主源为 Jupiter（$V2EX 概览、SOL 现价 / 24h 涨跌 / 市值），仅当 Jupiter 不可用时才回退 Kraken、Coinbase、CoinPaprika（$V2EX 概览再兜底 GeckoTerminal）。为在龙虎榜展示 V2EX 用户名，服务端会以极低频率（默认每 3 分钟最多 1 批、每批最多 3 个主页）访问 V2EX API 2.0 与用户主页，识别绑定了 Solana 钱包的用户并把映射存入 Cloudflare D1。页面仅供信息参考，不构成投资建议。
+> 行情与链上数据全部来自免费公共 API：龙虎榜主池成交由 **Solana 公共 RPC** 直接读取链上 PumpSwap 交易并增量缓存到 Cloudflare D1（GeckoTerminal 作为兜底）；长周期榜单由 D1 中累积的成交历史按天结算为 08:00 快照；价格与指标主源为 Jupiter（$V2EX 概览、SOL 现价 / 24h 涨跌 / 市值），仅当 Jupiter 不可用时才回退 Kraken、Coinbase、CoinPaprika（$V2EX 概览再兜底 GeckoTerminal）。所有上游请求都带 TTL 缓存 + stale-on-error 与 429/5xx 冷却，避免重试风暴。为在龙虎榜展示 V2EX 用户名，服务端会以极低频率（默认每 3 分钟最多 1 批、每批最多 3 个主页）访问 V2EX API 2.0 与用户主页，识别绑定了 Solana 钱包的用户并把映射存入 Cloudflare D1。页面仅供信息参考，不构成投资建议。
 
 ## 功能
 
@@ -10,11 +10,12 @@
   - **交易量 TOP 10**：按 `买入额 + 卖出额` 排序。
   - **买入 TOP 10**：按买入额排序（只列有买入的钱包）。
   - **卖出 TOP 10**：按卖出额排序（只列有卖出的钱包）。
+  - **日期区间切换**：`24 小时`（实时）/ `7 天` / `1 个月` / `半年` / `一年` 五个标签。24 小时榜随链上同步实时更新；长周期榜每天 **北京时间 08:00** 统计一次（D1 每日快照，读取时按当前 SOL 价格折算 USD），切换时短暂显示「正在统计…」，历史累积不足整个窗口时提示数据尚不完整。
   - **PC 与 H5 分开布局**：PC（≥1200px）三榜并排同屏展示，不再使用拉宽的单列；手机 / 平板（<1200px）用分段标签（shadcn `Tabs`）在三个榜单间切换，一次聚焦一个榜单。每行展示钱包地址（可复制、可跳转 Solscan；若该地址匹配到已绑定钱包的 V2EX 用户，则优先显示用户名并可跳转 V2EX 主页）、主指标、买卖明细 / 净额、交易笔数、最近成交时间，以及相对榜首的占比条。
 - **榜单总览**：活跃钱包数、捕获交易笔数、总成交额、净买入额、榜首成交额、数据覆盖时段。
 - **当前价格**：$V2EX/USD（含 ≈ SOL 换算）与 SOL/USD，同时展示两者的 **近 24 小时涨跌幅**（涨绿跌橙）与 **当前市值**（紧凑格式，悬浮可看完整数值）；仅展示价格与指标，不画 K 线。
 - **龙虎榜说明与合约信息**：统计口径、数据来源、主池地址，跳转 Solscan / GeckoTerminal；完整合约地址一键复制与风险提示。
-- **健壮的数据管线**：龙虎榜由 Solana 公共 RPC（`getSignaturesForAddress` + `getTransaction`）逐笔解析主池成交，按签名增量同步并缓存到 D1，绕开 GeckoTerminal `/trades` 的低频 429 限流；价格类数据保持服务端内存缓存（45 秒 / 5 分钟）+ 30 分钟 stale-on-error + 并发去重；上游故障按模块独立降级并在页面提示，D1 / RPC 不可用时自动回退 GeckoTerminal。
+- **健壮的数据管线**：龙虎榜由 Solana 公共 RPC（`getSignaturesForAddress` + `getTransaction`）逐笔解析主池成交，按签名增量同步并缓存到 D1，绕开 GeckoTerminal `/trades` 的低频 429 限流；价格类数据保持服务端内存缓存（45 秒 / 5 分钟）+ 30 分钟 stale-on-error + 并发去重；上游 429 按 `Retry-After` 进入 isolate 内冷却（5xx 短冷却），Solana RPC 按节点冷却并跳过限流节点，链上同步 15 秒去重，避免失败后反复重试；上游故障按模块独立降级并在页面提示，D1 / RPC 不可用时自动回退 GeckoTerminal。
 - **体验细节**：每 30 秒自动刷新、手动刷新、深色 / 浅色主题（默认深色，首屏无闪烁）、PC 与 H5 响应式布局、键盘可达的标签切换与复制。
 - **V2EX 绑定钱包识别（慢速爬取 + D1）**：通过 V2EX API 2.0 话题列表发现用户，再以很低的频率检查用户主页是否绑定了 Solana 钱包；映射存入 D1，龙虎榜钱包地址匹配时展示 V2EX 用户名。详见下文「[V2EX 绑定钱包慢速爬取](#v2ex-绑定钱包慢速爬取d1)」。
 
@@ -27,7 +28,7 @@
 | UI | [shadcn/ui](https://ui.shadcn.com/)（`Button` / `Badge` / `Card` / `Tabs` / `Tooltip`，位于 `src/components/ui/`） |
 | 数据获取 | 服务端 Route Handler + SWR 客户端轮询 |
 | 测试 | Vitest（解析器、龙虎榜聚合、降级、缓存、格式化、演示数据、绑定钱包解析与爬取器） |
-| 数据存储 | Cloudflare D1（`v2ex-market-db`，绑定 `DB`）：龙虎榜链上成交增量缓存、V2EX 绑定钱包映射与慢速爬取队列 |
+| 数据存储 | Cloudflare D1（`v2ex-market-db`，绑定 `DB`）：龙虎榜链上成交增量缓存、长周期每日快照、V2EX 绑定钱包映射与慢速爬取队列 |
 | 部署 | `@opennextjs/cloudflare` + Wrangler（Cloudflare Workers + D1） |
 
 运行环境：Node.js ≥ 20.9。
@@ -85,7 +86,7 @@ npm run dev:mock
 | `SOLANA_RPC_URLS` | `https://solana-rpc.publicnode.com,https://api.mainnet-beta.solana.com` | 可选：龙虎榜链上同步使用的 Solana JSON-RPC 节点，逗号分隔，按顺序故障转移；可替换为自己的免费节点（如 Helius 免费 Key） |
 | `SOLANA_RPC_BATCH_SIZE` | `25` | 可选：每次同步最多拉取多少笔交易详情（1–40）。首次部署回填近 24 小时成交时会分摊到多次刷新（默认约 3 次） |
 
-> 本地运行 `npm run dev` 时，`next.config.ts` 通过 `initOpenNextCloudflareForDev()` 把 `wrangler.jsonc` 里的 D1 绑定 `DB` 接入 `next dev`（数据保存在 `.wrangler/state/v3`，与 `wrangler d1 ... --local` 共用）。首次使用先执行 `npx wrangler d1 migrations apply DB --local`（含 `0003_market_pool_trade_scans.sql` 龙虎榜成交缓存表）；未应用时龙虎榜会自动回退 GeckoTerminal。`MARKET_DATA_MODE=mock` 时不会触发任何 V2EX 爬取。
+> 本地运行 `npm run dev` 时，`next.config.ts` 通过 `initOpenNextCloudflareForDev()` 把 `wrangler.jsonc` 里的 D1 绑定 `DB` 接入 `next dev`（数据保存在 `.wrangler/state/v3`，与 `wrangler d1 ... --local` 共用）。首次使用先执行 `npx wrangler d1 migrations apply DB --local`（含 `0003_market_pool_trade_scans.sql` 龙虎榜成交缓存表与 `0004_market_leaderboard_snapshots.sql` 长周期每日快照表）；未应用时 24 小时榜会自动回退 GeckoTerminal，长周期榜返回不可用提示。`MARKET_DATA_MODE=mock` 时不会触发任何 V2EX 爬取。
 
 ## 数据来源与降级策略
 
@@ -94,9 +95,11 @@ npm run dev:mock
 | $V2EX 当前价格、24h 涨跌与市值 | **Jupiter Tokens v2** `/tokens/v2/search?query={mint}`（`usdPrice`、`stats24h.priceChange`、`mcap` / `fdv`、`liquidity`、`stats24h` 成交统计、`icon`） | GeckoTerminal 主池 + token 元数据 | 返回 503，页面显示错误态并自动重试 |
 | SOL 当前价格 | **Jupiter Tokens v2** `/tokens/v2/search?query={SOL_MINT}`（`usdPrice`，与 24h 涨跌、市值同一次请求，缓存 45 秒） | Kraken Ticker `SOLUSD` → Coinbase Ticker `SOL-USD` | SOL 价格卡片提示暂不可用，不影响 $V2EX 价格与龙虎榜 |
 | SOL 24h 涨跌与市值 | **Jupiter Tokens v2** `/tokens/v2/search?query={SOL_MINT}`（`stats24h.priceChange` / `mcap`，与 SOL 现价同一次请求，缓存 45 秒） | 仅 Jupiter 不可用时：CoinPaprika `/v1/tickers/sol-solana` → 过期缓存兜底（30 分钟内） | 仅这两项显示 `—` 并在 `meta.warnings` 提示，不影响 SOL 现价（兜底可用时）、$V2EX 与龙虎榜 |
-| 龙虎榜 | **Solana 公共 RPC** 直连链上：`getSignaturesForAddress(pool)` 列出主池最近 24h 交易签名，`getTransaction` 解析池子 V2EX / WSOL 金库余额变化，按签名增量写入 D1（`market_pool_trade_scans`） | 已缓存的 D1 成交（RPC 同步失败时继续使用）→ 仍无数据则回退 GeckoTerminal `/trades`（过期缓存 30 分钟内） | `leaderboard: null`，龙虎榜区域提示暂不可用并可重试，价格不受影响 |
+| 龙虎榜 | **Solana 公共 RPC** 直连链上：`getSignaturesForAddress(pool)` 列出主池最近 24h 交易签名，`getTransaction` 解析池子 V2EX / WSOL 金库余额变化，按签名增量写入 D1（`market_pool_trade_scans`）；近 7 天 / 1 个月 / 半年 / 一年榜读取 D1 每日 08:00 快照（`market_leaderboard_snapshots`） | 已缓存的 D1 成交（RPC 同步失败时继续使用；长区间继续使用 D1 快照）→ 24h 仍无数据则回退 GeckoTerminal `/trades`（过期缓存 30 分钟内） | `leaderboard: null`，龙虎榜区域提示暂不可用并可重试，价格不受影响 |
+| 龙虎榜日期区间 | **近 24 小时**：链上增量同步实时更新；**近 7 天 / 1 个月 / 半年 / 一年**：每天北京时间 **08:00**（= 00:00 UTC）以 D1 累积成交结算一次快照，当天复用 | 长区间未绑定 D1 / D1 读取失败 / 缺 SOL 价格时 `leaderboard: null` 并在 `meta.warnings` 说明 | 提示不可用并可重试，24 小时价格与其余区间不受影响 |
 
-- 常规刷新一次快照的外部请求：Jupiter 2 次（代币概览与 SOL 行情各 45 秒缓存，SOL 现价、24h 涨跌与市值由同一次 SOL 查询返回）+ Solana RPC 同步 1 次 `getSignaturesForAddress` + 自上次同步以来的新交易（通常 0–2 次 `getTransaction`）；首次部署回填 24h 成交时每轮最多 `SOLANA_RPC_BATCH_SIZE`（默认 25）笔，约 3 次刷新完成，期间页面提示「正在同步链上成交」。价格类数据按 isolate 内存缓存 45 秒，仅 Jupiter 不可用时才额外请求 Kraken / Coinbase（SOL 现价）与 CoinPaprika（SOL 统计，5 分钟缓存）；Jupiter 不可用时按上表依次切换兜底源。
+- 常规刷新一次快照的外部请求：Jupiter 2 次（代币概览与 SOL 行情各 45 秒缓存，SOL 现价、24h 涨跌与市值由同一次 SOL 查询返回）+ Solana RPC 同步 1 次 `getSignaturesForAddress` + 自上次同步以来的新交易（通常 0–2 次 `getTransaction`）；链上同步结果在 isolate 内存复用 15 秒，并发请求 / SSR + 轮询共用一次同步。首次部署回填 24h 成交时每轮最多 `SOLANA_RPC_BATCH_SIZE`（默认 25）笔，约 3 次刷新完成，期间页面提示「正在同步链上成交」。价格类数据按 isolate 内存缓存 45 秒，仅 Jupiter 不可用时才额外请求 Kraken / Coinbase（SOL 现价）与 CoinPaprika（SOL 统计，5 分钟缓存）；Jupiter 不可用时按上表依次切换兜底源。长区间快照只读 D1 / isolate 内存（5 分钟），**不额外请求任何外部接口**。
+- **避免 429**：`fetchJson` 收到 429 后按 `Retry-After`（缺省 30 秒）冷却该 provider，5xx 缩短为 10 秒（上限 15 分钟），冷却期内直接报错让调用方走 stale 缓存 / 兜底源，不再打上游；Solana RPC 按 URL 冷却（429 缺省 30 秒 / 5xx 10 秒 / 上限 10 分钟），当次请求内继续故障转移，后续请求跳过冷却中的节点，全部节点冷却时直接失败并读 D1 缓存。限流调研与预算见 [`docs/api-research.md`](docs/api-research.md) 第 10 节。
 - 龙虎榜口径：一笔成功交易中，主池拥有的 V2EX 金库余额减少、WSOL 金库余额增加 → 买入；反之 → 卖出。钱包取交易签名者（fee payer），与 GeckoTerminal 的 `tx_from_address` 口径一致；USD 成交额 = 池子 WSOL 变动量 × 当前 SOL/USD（同一系数不改变排序，绝对值为近似值）。手续费提取、流动性存取、失败交易会记为非成交并跳过，不会重复请求。
 - 三个榜单各取前 10，买入榜 / 卖出榜会跳过对应方向为 0 的钱包。
 - 若 24h 内主池签名达到 RPC 单次上限 1000 条，响应中 `truncated: true` 并在页面顶部提示；首次回填未完成时提示剩余待处理笔数。
@@ -109,12 +112,23 @@ npm run dev:mock
 
 1. 调用 `getSignaturesForAddress(主池地址, { limit: 1000 })` 列出主池近期签名，按 `blockTime` 过滤到近 24 小时，与 D1 中已扫描的签名比对，只处理新增部分（失败交易 / 无区块时间的签名也按规则跳过）。
 2. 对最新的至多 `SOLANA_RPC_BATCH_SIZE`（默认 25）个新签名调用 `getTransaction`（`encoding: "json"`、`maxSupportedTransactionVersion: 1`、`commitment: "finalized"`，并发 4），解析交易前后余额中**由主池拥有的** V2EX / WSOL 代币账户变化；RPC 尚未索引到交易的签名不落库，下次重试。
-3. 结果批量写入 `market_pool_trade_scans`（每 10 行一条 `INSERT OR IGNORE`，远低于 D1 100 个绑定参数上限），并清理窗口 + 1 小时之前的旧记录；未完成部分在后续轮询中继续回填。
+3. 结果批量写入 `market_pool_trade_scans`（每 10 行一条 `INSERT OR IGNORE`，远低于 D1 100 个绑定参数上限）；**非成交标记**清理 `24 小时 + 1 小时` 之前的记录，**成交行保留 366 天**供长周期快照使用；未完成部分在后续轮询中继续回填。
 4. 用 D1 中窗口内的成交（`src/lib/market/trade-store.ts`）按钱包聚合成三榜；同步失败时优先使用已有 D1 缓存并在 `meta.warnings` 提示，完全没有缓存或 D1 不可用时回退 GeckoTerminal。
+
+### 龙虎榜日期区间与每日 08:00 快照
+
+免费公共 RPC 拿不到可回填的长历史（`publicnode` 只保留约 1.2 天签名；`mainnet-beta` 虽能翻到数月前，但逐笔 `getTransaction` 需数千次请求，不现实），因此长区间不做临时上游拉取，而是用 D1 里每日同步累积的成交，**每天北京时间 08:00 结算一次**：
+
+- **区间**：`24h` 近 24 小时（实时）、`7d` 近 7 天、`30d` 近 1 个月、`180d` 近半年、`365d` 近一年；后四者为每日快照（`daily: true`）。
+- **边界**：北京时间固定 UTC+8，08:00 恰好是 **00:00 UTC**，快照 `asOf` 即当日 UTC 零点；只统计 `blockTime ∈ [asOf - 窗口, asOf]` 的 D1 成交，之后到达的成交计入次日窗口。
+- **结算与存储**（`src/lib/market/leaderboard-snapshots.ts` + `migrations/0004_market_leaderboard_snapshots.sql`）：OpenNext 当前不导出 Workers `scheduled` 定时入口，所以采用「08:00 后的首次请求惰性结算」——`ensureDailySnapshots` 读取 `market_leaderboard_snapshots`（按 `as_of`），缺失的区间一次从 D1 成交算出四个快照并 `UPSERT` 写回（每个主池 + 区间保留最新一行），当天其余请求直接读快照（isolate 内存再缓存 5 分钟 + 并发去重）。统计截止点固定为 08:00，效果等同每天早八点统计。
+- **计价**：快照以 **SOL** 计价保存（`buildChainLeaderboard(trades, 1)`），读取时乘以**当前 SOL/USD** 得到 USD——排序在 08:00 固定，金额与页面其他部分一样随行情变化。
+- **完整性**：`complete = 最早保留记录时间 <= 窗口起点`；刚部署 / 历史仍在累积时为 `false`，`meta.warnings` 提示「…龙虎榜的链上成交历史仍在累积（已覆盖 … 起），数据尚不完整。」。
+- **降级**：未绑定 D1、D1 读取失败或缺 SOL 价格时，长区间 `leaderboard: null` 并带 warning（24h 的 GeckoTerminal 兜底不适用于长区间）；链上同步失败仍可读 D1 快照。详见 [`docs/api-research.md`](docs/api-research.md) 第 11 节。
 
 ## 部署到 Cloudflare Workers
 
-项目使用 OpenNext 的 Workers 方案，**页面与 API 全部是动态 SSR / Route Handler，行情缓存由应用内的 TTL 内存缓存负责**。唯一的绑定是 D1 `DB`（库 `v2ex-market-db`，id `5dd2361c-6215-4ce0-8a0b-df6601fcd117`），用于存放「V2EX 绑定钱包 → 用户名」映射、慢速爬取队列，以及龙虎榜链上成交的增量同步缓存（`market_pool_trade_scans`）；绑定缺失或 D1 报错时，页面/接口自动降级（不显示用户名，龙虎榜回退 GeckoTerminal），不影响行情与页面主体。
+项目使用 OpenNext 的 Workers 方案，**页面与 API 全部是动态 SSR / Route Handler，行情缓存由应用内的 TTL 内存缓存负责**。唯一的绑定是 D1 `DB`（库 `v2ex-market-db`，id `5dd2361c-6215-4ce0-8a0b-df6601fcd117`），用于存放「V2EX 绑定钱包 → 用户名」映射、慢速爬取队列、龙虎榜链上成交的增量同步缓存（`market_pool_trade_scans`）与长周期每日快照（`market_leaderboard_snapshots`）；绑定缺失或 D1 报错时，页面/接口自动降级（不显示用户名，24h 龙虎榜回退 GeckoTerminal，长周期榜显示不可用提示），不影响行情与页面主体。
 
 ```bash
 # 1. 登录 Cloudflare
@@ -165,7 +179,8 @@ npm run cf:build && npx wrangler dev
 - `v2ex_bound_wallets`：已确认的映射（`wallet_address` 主键、`username`、`source`、`first_seen_at`、`verified_at`、`updated_at`）。（`0001_v2ex_bound_wallets.sql`）
 - `v2ex_wallet_crawl_members`：待检查 / 已检查的用户队列（`username` 主键、`status` ∈ `pending` / `bound` / `unbound` / `failed`、`wallet_address`、`priority`、`attempts`、`last_error`、`checked_at` 等）。（`0001`）
 - `v2ex_crawl_state`：节流与游标状态（`last_run_at`、`member_backoff_until`、`api_backoff_until`、`solana_page`、`latest_page`、`discovery_turn`）。（`0001`）
-- `market_pool_trade_scans`：龙虎榜链上成交缓存（主键 `(pool_address, signature)`、`block_time`、`is_trade`、`wallet_address`、`side` ∈ `buy` / `sell`、`base_amount`、`quote_amount_sol`、`scanned_at`），同时记录非成交签名，避免重复请求同一笔交易；按 `(pool_address, block_time)` 建索引，只保留统计窗口及 1 小时缓冲内的记录。（`0003_market_pool_trade_scans.sql`）
+- `market_pool_trade_scans`：龙虎榜链上成交缓存（主键 `(pool_address, signature)`、`block_time`、`is_trade`、`wallet_address`、`side` ∈ `buy` / `sell`、`base_amount`、`quote_amount_sol`、`scanned_at`），同时记录非成交签名，避免重复请求同一笔交易；按 `(pool_address, block_time)` 建索引。非成交标记保留 24 小时 + 1 小时缓冲，**成交行保留 366 天**供长周期快照读取。（`0003_market_pool_trade_scans.sql`）
+- `market_leaderboard_snapshots`：长周期龙虎榜每日快照（主键 `(pool_address, range_key)`、`as_of`、`computed_at`、`payload`），`range_key` ∈ `7d` / `30d` / `180d` / `365d`，每个区间保留最新一份；`payload` 为 SOL 计价的 `Leaderboard` JSON。（`0004_market_leaderboard_snapshots.sql`）
 - `0002_v2ex_wallet_recheck_index.sql`：复查查询索引 `(status, checked_at)`。
 
 ### 爬取流程（`src/lib/v2ex-wallets/`）
@@ -205,17 +220,18 @@ Cloudflare 免费额度（截至 2026-12 文档）：D1 **500 万 rows read/天�
 - **批量入队**：发现页的用户名用多行 `INSERT OR IGNORE`（每 15 行一条，75 个绑定参数 < 100）写入，替代逐条写入；已存在的用户名 0 行写入。
 - **复查用索引**：`migrations/0002_v2ex_wallet_recheck_index.sql` 为 `(status, checked_at)` 建索引，每批只扫描到期的 `unbound` / `bound` 行，不再全表扫描历史用户。
 - **写入只发生在真实变化时**：每检查一个用户最多写 1 条队列状态（`markMemberChecked`）+ 绑定时的 1 条映射（`upsertBoundWallet`），换绑 / 解绑才多一条删除。
-- **链上成交增量同步、限量回填**：每次快照只发 1 次 `getSignaturesForAddress` + 最多 `SOLANA_RPC_BATCH_SIZE`（默认 25）笔新交易的 `getTransaction`；无新签名时不拉交易详情。每个签名（含非成交）只解析一次并写入 `market_pool_trade_scans`，D1 用 `INSERT OR IGNORE` 多行批量写入（每 10 行一条，90 个绑定参数 < 100）；窗口 + 1 小时之前的记录在每次同步后清理。
+- **链上成交增量同步、限量回填**：每次快照只发 1 次 `getSignaturesForAddress` + 最多 `SOLANA_RPC_BATCH_SIZE`（默认 25）笔新交易的 `getTransaction`；无新签名时不拉交易详情。每个签名（含非成交）只解析一次并写入 `market_pool_trade_scans`，D1 用 `INSERT OR IGNORE` 多行批量写入（每 10 行一条，90 个绑定参数 < 100）；非成交标记在 24 小时 + 1 小时后清理，成交行保留 366 天后清理。链上同步结果在 isolate 内存复用 15 秒（并发 / 轮询去重），429 / 5xx 上游与 RPC 节点都会进入冷却，冷却期内不重复请求。
+- **长周期快照按日结算**：每个 isolate 每 5 分钟最多读一次快照（每次 ≤4 行）；每天 08:00 边界后的首次结算才读一次 365 天窗口的成交（按 `(pool_address, block_time)` 索引，最多一次查询）并写 4 行快照（`UPSERT`）；当天后续请求不再重算，也不请求任何外部接口。
 
 按默认节奏估算（每 180 秒 1 批、每批 3 个主页，约 480 批/天；链上同步每次快照执行，按每天约 5,000 次快照估算）：
 
 | 指标 | 估算量 | 占免费额度 |
 | --- | --- | --- |
-| D1 rows written | 爬取每批约 4–8 行，约 2,000–4,000 行/天；链上同步每个新签名 1 行（含非成交），主池活跃时约数百行/天，清理旧记录同样按行计 | 通常 < 5–10%（上限 100,000/天） |
-| D1 rows read | 爬取每批约 10–20 条查询（队列 + 3 行候选）；用户名匹配每 5 分钟 ≤30 行；链上同步每次 2 条查询（已扫描签名 + 窗口内成交，主键 / 时间索引命中，每次约数十到数百行） | 通常 < 5%（上限 5,000,000/天） |
-| D1 查询/调用 | 普通快照约 2–4 条（签名查询 + 成交查询 + 0–3 条批量写入）；爬取普通批次约 10–15 条，发现批次约 25–30 条 | 远低于单次 1,000 条上限 |
-| Workers 请求 | 客户端每 30 秒轮询 `/api/market`：120 次/小时、2,880 次/天/标签页；页面 SSR 每次访问 1 次 | 100,000/天 ≈ 34 个标签页连续挂满 24 小时，或约 800 个每天看 1 小时（120 次轮询）的访客 |
-| 子请求/调用 | 行情最多 6 次（正常为 Jupiter 代币概览 1 + Jupiter SOL 1；全部降级时另含 GeckoTerminal 1 + Kraken / Coinbase 1–2 + CoinPaprika 每 5 分钟 1 次）+ 链上同步 1 次签名列表 + 0–25 笔新交易 + 后台爬取批次最多 4 次（1 次 API 发现 + 3 个主页） | 常规约 3–9 次，首次回填峰值约 32 次，低于免费 50 次上限 |
+| D1 rows written | 爬取每批约 4–8 行，约 2,000–4,000 行/天；链上同步每个新签名 1 行（含非成交），主池活跃时约数百行/天，清理旧记录同样按行计；长周期快照每天 4 行/池（按 isolate 至多几次） | 通常 < 5–10%（上限 100,000/天） |
+| D1 rows read | 爬取每批约 10–20 条查询（队列 + 3 行候选）；用户名匹配每 5 分钟 ≤30 行；链上同步每次 2 条查询（已扫描签名 + 窗口内成交，主键 / 时间索引命中，每次约数十到数百行）；长周期快照每 isolate 每 5 分钟 ≤4 行，每日结算读一次 365 天成交（随累积约数千到数万行） | 通常 < 5%（上限 5,000,000/天） |
+| D1 查询/调用 | 普通快照约 2–4 条（签名查询 + 成交查询 + 0–3 条批量写入）；长周期请求另加 1 条快照查询（缓存生效时 0 条），每日结算首次另加 1 次成交查询 + 1 次最早记录查询 + 4 条 `UPSERT`；爬取普通批次约 10–15 条，发现批次约 25–30 条 | 远低于单次 1,000 条上限 |
+| Workers 请求 | 客户端每 30 秒轮询 `/api/market`：120 次/小时、2,880 次/天/标签页；页面 SSR 每次访问 1 次；切换日期区间各 1 次 `/api/market?range=…` | 100,000/天 ≈ 34 个标签页连续挂满 24 小时，或约 800 个每天看 1 小时（120 次轮询）的访客 |
+| 子请求/调用 | 行情最多 6 次（正常为 Jupiter 代币概览 1 + Jupiter SOL 1；全部降级时另含 GeckoTerminal 1 + Kraken / Coinbase 1–2 + CoinPaprika 每 5 分钟 1 次）+ 链上同步 1 次签名列表 + 0–25 笔新交易（15 秒内共享）+ 后台爬取批次最多 4 次（1 次 API 发现 + 3 个主页）；长周期请求不新增外部子请求 | 常规约 3–9 次，首次回填峰值约 32 次，低于免费 50 次上限 |
 
 流量增长后的可选措施（无需改代码即可先做第 1 项）：
 
@@ -227,6 +243,7 @@ Cloudflare 免费额度（截至 2026-12 文档）：D1 **500 万 rows read/天�
 
 ### `GET /api/market`
 
+- 查询参数：`range` 为龙虎榜统计区间，可选 `24h`（默认）/ `7d` / `30d` / `180d` / `365d`，分别对应近 24 小时、近 7 天、近 1 个月、近半年、近一年；非法或缺失时按 `24h` 处理。24h 实时同步链上成交，其余区间返回 D1 中每日 08:00（北京时间）统计的最近一份快照。
 - 成功：`200`，返回 `MarketSnapshot`：
 
 ```jsonc
@@ -244,6 +261,7 @@ Cloudflare 免费额度（截至 2026-12 文档）：D1 **500 万 rows read/天�
     "change24hPct": 2.73, "marketCapUsd": 36934535108.73 // 不可用时为 null
   },
   "leaderboard": {
+    "windowKey": "24h", // 24h | 7d | 30d | 180d | 365d
     "windowLabel": "近 24 小时", "windowSeconds": 86400, "limit": 10,
     "tradeCount": 38, "walletCount": 30, "totalVolumeUsd": 2307.81,
     "totalBuyVolumeUsd": 1650.2, "totalSellVolumeUsd": 657.61, // 买入 / 卖出额合计（示例数值）
@@ -263,6 +281,7 @@ Cloudflare 免费额度（截至 2026-12 文档）：D1 **500 万 rows read/天�
   },
   "meta": {
     "generatedAt": "2026-12-25T04:00:00.000Z",
+    "leaderboardRange": "24h", // 本次返回对应的统计区间
     "sources": {
       "overview": "jupiter", "solana": "kraken",
       "solanaStats": "jupiter", "leaderboard": "solana-rpc"
@@ -272,6 +291,19 @@ Cloudflare 免费额度（截至 2026-12 文档）：D1 **500 万 rows read/天�
 }
 ```
 
+- 长周期区间（例如 `GET /api/market?range=180d`）的 `leaderboard` 额外带 `asOf`（快照边界，北京时间 08:00 对应 UTC 00:00）、`daily: true`、`complete`（成交历史是否已覆盖窗口起点）；金额 = 快照 SOL 计价 × 当前 SOL/USD：
+
+```jsonc
+"leaderboard": {
+  "windowKey": "180d", "windowLabel": "近半年", "windowSeconds": 15552000,
+  "asOf": "2026-12-25T00:00:00.000Z", "daily": true, "complete": false,
+  "tradeCount": 22, "walletCount": 16, "totalVolumeUsd": 2130.76, "source": "solana-rpc",
+  "coverageFrom": "2026-12-24T11:35:31.000Z", "coverageTo": "2026-12-24T22:43:52.000Z",
+  "byVolume": [ /* … */ ], "byBuy": [ /* … */ ], "bySell": [ /* … */ ]
+}
+```
+
+- 长周期区间在 D1 不可用、无历史数据或缺少 SOL 价格时 `leaderboard` 为 `null`，`meta.warnings` 说明原因；历史尚未覆盖窗口起点时也会附加「…数据尚不完整」的 warning。
 - 响应头：`Cache-Control: public, max-age=0, s-maxage=30, stale-while-revalidate=60`、`X-Data-Sources: jupiter,kraken,solana-rpc`（使用兜底源时会包含 `geckoterminal` / `coinpaprika` 等实际来源）。
 - `solana`、`leaderboard` 可能为 `null`（对应数据源不可用）；`solana.change24hPct` / `solana.marketCapUsd` 在 Jupiter、CoinPaprika 均不可用时为 `null`，`meta.sources.solanaStats` 随之变为 `null`，`meta.warnings` 会说明原因。
 - 上游不可用：`503`，`Retry-After: 15`，`{ "error": { "code": "UPSTREAM_UNAVAILABLE", "message": "行情数据暂时不可用，请稍后重试。", "retryAfterSeconds": 15 } }`（开发环境额外带 `detail`）。
@@ -310,14 +342,14 @@ Cloudflare 免费额度（截至 2026-12 文档）：D1 **500 万 rows read/天�
 src/
   app/
     api/health/route.ts     健康检查
-    api/market/route.ts     快照接口（价格 + 龙虎榜 + 用户名匹配；顺带触发慢速爬取）
+    api/market/route.ts     快照接口（价格 + 龙虎榜 + 用户名匹配；支持 ?range=；顺带触发慢速爬取）
     api/v2ex-wallets/crawl/route.ts  手动触发一批慢速爬取（受 V2EX_CRAWL_SECRET 保护）
     globals.css             设计变量（深/浅主题）、布局与组件样式
     icon.svg                站点图标
     layout.tsx              元数据与首屏主题脚本
     page.tsx                服务端首屏渲染（失败时把错误信息传给客户端）
   components/
-    MarketDashboard.tsx     看板主组件：SWR 轮询、价格条、Tabs 榜单切换、错误处理、说明区与页脚
+    MarketDashboard.tsx     看板主组件：SWR 轮询、区间 Tabs、价格条、三榜切换、错误处理、说明区与页脚
     TokenAvatar.tsx         代币图标（加载失败回退字母）
     ThemeToggle.tsx         深/浅主题切换（Button + Tooltip）
     CopyButton.tsx          地址复制（shadcn Button，含降级方案）
@@ -335,23 +367,25 @@ src/
       runtime.ts            读取 Cloudflare 上下文中的 D1 与 waitUntil
       testing.ts            测试用内存 D1（node:sqlite）
     market/
-      config.ts             地址、榜单参数、缓存 TTL、运行时环境变量
-      types.ts              共享类型（含 Leaderboard / TraderRankEntry）
-      http.ts               带超时的 JSON 请求与统一错误
+      config.ts             地址、榜单区间配置（LEADERBOARD_RANGES）、边界 08:00 计算、缓存 TTL、环境变量
+      types.ts              共享类型（含 Leaderboard / LeaderboardRangeKey / TraderRankEntry）
+      http.ts               带超时的 JSON 请求、统一错误与上游限流 / 5xx 冷却
       cache.ts              TTL + stale-on-error + 并发去重
       geckoterminal.ts      `/trades` 解析、主池概览（兜底数据源）
       jupiter.ts            Jupiter Tokens v2：代币概览与 SOL 现价 / 24h 统计（主源）
-      solana-rpc.ts         Solana JSON-RPC 调用（故障转移）、签名列表、交易解析
-      trade-store.ts        D1 链上成交缓存读写（签名比对、批量写入、清理）
+      solana-rpc.ts         Solana JSON-RPC 调用（故障转移 + 按节点冷却）、签名列表、交易解析
+      trade-store.ts        D1 链上成交缓存与快照表读写（签名比对、批量写入、清理）
       chain-leaderboard.ts  链上增量同步、缓存兜底与链上龙虎榜组装
+      leaderboard-snapshots.ts  长周期每日 08:00 快照：按需结算、持久化、读取与 SOL→USD 折算
       leaderboard.ts        按钱包聚合与三榜排序
       solana.ts             Kraken / Coinbase SOL 价格；CoinPaprika SOL 24h 涨跌与市值（兜底）
-      mock.ts               演示数据（含三榜）
-      service.ts            数据编排、缓存与降级
+      mock.ts               演示数据（含三榜与各区间）
+      service.ts            数据编排、区间路由、缓存与降级
 migrations/
   0001_v2ex_bound_wallets.sql  D1 表：绑定钱包映射、爬取队列、节流状态
   0002_v2ex_wallet_recheck_index.sql  复查查询索引 (status, checked_at)
   0003_market_pool_trade_scans.sql    龙虎榜链上成交缓存表与时间索引
+  0004_market_leaderboard_snapshots.sql  长周期龙虎榜每日快照表
 docs/
   api-research.md           API 调研、实测记录与龙虎榜口径
 components.json             shadcn 配置（Tailwind v4、@/ 别名）
@@ -365,7 +399,7 @@ npm run typecheck
 npm test
 ```
 
-当前包含 14 个测试文件、146 条用例，覆盖：GeckoTerminal `/trades` 解析与脏数据过滤、Solana RPC 请求与故障转移、主池交易解析（买入 / 卖出 / 非成交 / 失败交易 / 缺失交易重试 / `maxSupportedTransactionVersion: 1`）、链上增量同步与 D1 缓存（跳过已扫描签名、批量上限与回填进度、清理、1000 签名截断、RPC 失败时使用缓存）、链上龙虎榜 USD 折算与三榜聚合、龙虎榜聚合与三榜排序 / 并列规则 / 截断、Jupiter 代币概览与 SOL 现价 / 24h 统计解析（含供应量兜底市值、非法链接过滤）、Kraken / Coinbase 价格解析、CoinPaprika SOL 24h 涨跌与市值解析及主源降级链（$V2EX 概览 Jupiter → GeckoTerminal；SOL 现价 / 统计 Jupiter 主源，失败时回退 Kraken → Coinbase 与 CoinPaprika）/ 5 分钟缓存 / 过期缓存兜底、各模块独立降级、stale-on-error 缓存与差异化 TTL、演示数据、格式化与北京时间换算；以及 V2EX 成员主页 / 话题解析、绑定钱包匹配、基于真实迁移 SQL 的内存 D1 爬取器集成测试（发现队列、慢速间隔、冷却占位、API 配额保护、401/403/429 退避、失败重试上限、到期复查与换绑/解绑/新绑定更新、按地址查询与 5 分钟缓存、失败退避、isolate 本地定时节流）。
+当前包含 16 个测试文件、173 条用例，覆盖：GeckoTerminal `/trades` 解析与脏数据过滤、Solana RPC 请求与故障转移（含按节点限流冷却、`Retry-After`、全部节点冷却时快速失败）、主池交易解析（买入 / 卖出 / 非成交 / 失败交易 / 缺失交易重试 / `maxSupportedTransactionVersion: 1`）、链上增量同步与 D1 缓存（跳过已扫描签名、批量上限与回填进度、清理与 366 天成交保留、1000 签名截断、RPC 失败时使用缓存）、链上龙虎榜 USD 折算与三榜聚合、上游冷却（429 / 5xx、`Retry-After`、默认 30 秒 / 10 秒冷却与 15 分钟上限、普通 4xx 不冷却、其他数据源不受影响）、日期区间配置与每日 08:00 边界、长周期快照（按需结算并持久化、SOL 计价存储与按当前 SOL/USD 折算、缺失区间重算、跨日覆盖、完整性标记、`loadDailyLeaderboard`）、龙虎榜聚合与三榜排序 / 并列规则 / 截断、Jupiter 代币概览与 SOL 现价 / 24h 统计解析（含供应量兜底市值、非法链接过滤）、Kraken / Coinbase 价格解析、CoinPaprika SOL 24h 涨跌与市值解析及主源降级链（$V2EX 概览 Jupiter → GeckoTerminal；SOL 现价 / 统计 Jupiter 主源，失败时回退 Kraken → Coinbase 与 CoinPaprika）/ 5 分钟缓存 / 过期缓存兜底、各模块独立降级、stale-on-error 缓存与差异化 TTL、15 秒链上同步共享缓存、服务层长周期降级（D1 不可用 / 缺 SOL 价格 / RPC 失败用缓存快照 / 历史不完整提示 / 无 D1 提示）、演示数据（含各区间与每日快照标记）、格式化与北京时间换算；以及 V2EX 成员主页 / 话题解析、绑定钱包匹配、基于真实迁移 SQL 的内存 D1 爬取器集成测试（发现队列、慢速间隔、冷却占位、API 配额保护、401/403/429 退避、失败重试上限、到期复查与换绑/解绑/新绑定更新、按地址查询与 5 分钟缓存、失败退避、isolate 本地定时节流）。
 
 > `vitest.config.ts` 中设置了 `pool: "vmThreads"`：在当前 Windows + Node 26 环境下，默认 worker 池会在启动测试时失败（`Cannot read properties of undefined (reading 'config')`）。如在 Linux / macOS / CI 上运行，可保留该配置或按需改回默认池。
 
@@ -373,6 +407,8 @@ npm test
 
 - 免费公共 API 有速率限制与策略变动风险；GeckoTerminal `/trades` 实测连续请求约 5 次后即返回 429，因此龙虎榜主源改为 Solana 公共 RPC，GeckoTerminal 仅作兜底；请保留服务端缓存，不要绕过 `/api/market` 直接让浏览器请求上游。公共 RPC（publicnode / mainnet-beta）也可能限流或短暂不可用，此时自动故障转移、使用 D1 已缓存成交，再不行回退 GeckoTerminal。
 - 龙虎榜只覆盖主池最近 24 小时成交，链上同步单次最多读取主池最近 1000 条签名；若 24h 内签名数达到上限会截断（`truncated: true`，页面明确提示）。首次部署或 D1 为空时，需要多次刷新分批回填近 24 小时成交（默认每轮 25 笔），回填期间榜单可能暂不完整。
+- 长周期龙虎榜（近 7 天 / 近 1 个月 / 近半年 / 近一年）依赖 D1 中累积的链上成交，无法从免费公共 RPC 回填全部历史（publicnode 仅返回约 1 天签名，mainnet-beta 全量回填需要数万次 `getTransaction`，会触发限流）。因此历史从部署该功能起开始累积：近 7 天榜在累积满 7 天后 `complete: true`，近一年榜需累积满 1 年后才完整；在此之前页面会提示「数据尚不完整」。若链上同步中断超过 24 小时，中断期间的成交无法补回；长周期榜仅在 D1 可用时提供。
+- 长周期快照在每天北京时间 08:00 后的首次请求时按需结算（当前 OpenNext Workers 部署不暴露 Cron 定时入口），08:00 整点后到首次访问前，返回的仍是前一日快照；当天后续访问直接读取已保存的快照。快照以 SOL 计价保存，USD 金额随当前 SOL 价格变化，但钱包排名固定在结算时刻。
 - 链上 USD 成交额按「池子 WSOL 变动量 × 当前 SOL/USD」折算，是对绝对金额的近似（同一系数不改变排序）；买入 / 卖出方向按主池 V2EX 与 WSOL 金库余额变化判定，手续费提取、流动性存取等非成交交易会被跳过。
 - 榜单按钱包地址聚合，同一实体可能使用多个钱包；不代表全部链上交易。
 - 刷新方式为 30 秒轮询，不是 WebSocket 实时推送；链上 DEX 价格可能与中心化交易所存在偏差。

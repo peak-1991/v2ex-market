@@ -1,7 +1,12 @@
-import { getRuntimeConfig } from "./config";
+import { dailySnapshotBoundarySec, getLeaderboardRange, getRuntimeConfig } from "./config";
 import type { RawTrade } from "./geckoterminal";
 import { buildLeaderboard } from "./leaderboard";
-import type { MarketSnapshot, TokenOverview, TraderRankEntry } from "./types";
+import type {
+  LeaderboardRangeKey,
+  MarketSnapshot,
+  TokenOverview,
+  TraderRankEntry,
+} from "./types";
 
 const MOCK_PRICE = 0.0017626;
 const MOCK_SOL_PRICE = 61.25;
@@ -102,14 +107,32 @@ function generateMockTrades(nowSec: number): RawTrade[] {
 }
 
 /** Deterministic demo snapshot for local UI preview only. */
-export function getMockSnapshot(nowMs = Date.now()): MarketSnapshot {
+export function getMockSnapshot(
+  nowMs = Date.now(),
+  rangeKey: LeaderboardRangeKey = "24h",
+): MarketSnapshot {
   const runtime = getRuntimeConfig();
+  const range = getLeaderboardRange(rangeKey);
   const nowSec = Math.floor(nowMs / 1000) || MOCK_NOW_FALLBACK;
   const nowIso = new Date(nowSec * 1000).toISOString();
   const priceSol = MOCK_PRICE / MOCK_SOL_PRICE;
 
   const trades = generateMockTrades(nowSec);
-  const baseLeaderboard = buildLeaderboard(trades, { source: "mock" });
+  // Demo trades only span the last ~21 hours; longer windows relabel the same
+  // demo board so the range switcher can be previewed locally, with the
+  // daily 08:00 boundary shown like the real daily snapshots.
+  const baseLeaderboard = buildLeaderboard(trades, {
+    source: "mock",
+    windowKey: range.key,
+    windowLabel: range.label,
+    windowSeconds: range.seconds,
+    ...(range.daily
+      ? {
+          asOf: new Date(dailySnapshotBoundarySec(nowSec * 1000) * 1000).toISOString(),
+          daily: true,
+        }
+      : {}),
+  });
 
   // Demo-only: pretend a few wallets match bound V2EX accounts so the
   // username UI can be previewed with MARKET_DATA_MODE=mock. Real usernames
@@ -189,6 +212,7 @@ export function getMockSnapshot(nowMs = Date.now()): MarketSnapshot {
     leaderboard,
     meta: {
       generatedAt: nowIso,
+      leaderboardRange: range.key,
       sources: {
         overview: "mock",
         solana: "mock",

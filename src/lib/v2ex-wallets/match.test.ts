@@ -20,6 +20,7 @@ function entry(address: string, rank = 1, extra: Partial<TraderRankEntry> = {}):
 
 function snapshotWith(byVolume: TraderRankEntry[], byBuy: TraderRankEntry[] = [], bySell: TraderRankEntry[] = []): MarketSnapshot {
   const leaderboard: Leaderboard = {
+    windowKey: "24h",
     windowLabel: "近 24 小时",
     windowSeconds: 86_400,
     limit: 10,
@@ -42,6 +43,7 @@ function snapshotWith(byVolume: TraderRankEntry[], byBuy: TraderRankEntry[] = []
     leaderboard,
     meta: {
       generatedAt: "2026-12-25T00:00:00.000Z",
+      leaderboardRange: "24h",
       sources: {
         overview: "jupiter",
         solana: "kraken",
@@ -116,6 +118,7 @@ describe("attachV2exUsernames", () => {
       leaderboard: null,
       meta: {
         generatedAt: "2026-12-25T00:00:00.000Z",
+        leaderboardRange: "24h",
         sources: { overview: "jupiter", solana: null, solanaStats: null, leaderboard: null },
         warnings: [],
         mock: false,

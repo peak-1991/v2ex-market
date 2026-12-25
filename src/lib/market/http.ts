@@ -28,6 +28,49 @@ export function parseRetryAfter(value: string | null): number | undefined {
   return undefined;
 }
 
+/**
+ * Per-isolate provider cool-down (a tiny circuit breaker).
+ *
+ * The free public APIs all rate-limit shared Worker egress IPs. Without a
+ * cool-down, every 30s poll retries a 429'd upstream (the TTL cache has
+ * nothing fresh to return once expired), so one throttled provider turns
+ * into a retry storm that keeps the 429 alive. After a 429 we skip the
+ * provider until `Retry-After` (or a short default) elapses and let the
+ * caller serve its stale cache / fallback source instead.
+ */
+export const DEFAULT_RATE_LIMIT_COOLDOWN_MS = 30_000;
+/** Short cool-down for 5xx/timeout responses so failover sources are used promptly. */
+export const DEFAULT_SERVER_ERROR_COOLDOWN_MS = 10_000;
+export const MAX_PROVIDER_COOLDOWN_MS = 15 * 60_000;
+
+const providerCooldowns = new Map<ProviderId, number>();
+
+/** Test/ops helper: forget every provider cool-down. */
+export function clearProviderCooldowns(): void {
+  providerCooldowns.clear();
+}
+
+/** Remaining cool-down for a provider in milliseconds (0 when available). */
+export function providerCooldownRemainingMs(
+  provider: ProviderId,
+  nowMs: number = Date.now(),
+): number {
+  const until = providerCooldowns.get(provider);
+  if (until === undefined) return 0;
+  if (until <= nowMs) {
+    providerCooldowns.delete(provider);
+    return 0;
+  }
+  return until - nowMs;
+}
+
+function coolDownProvider(provider: ProviderId, ms: number, nowMs: number = Date.now()): void {
+  const duration = Math.min(MAX_PROVIDER_COOLDOWN_MS, Math.max(1_000, ms));
+  const until = nowMs + duration;
+  const current = providerCooldowns.get(provider) ?? 0;
+  if (until > current) providerCooldowns.set(provider, until);
+}
+
 export function errorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
   return String(error);
@@ -62,6 +105,15 @@ export const UPSTREAM_USER_AGENT =
  * layer owns TTL + stale-on-error caching instead.
  */
 export async function fetchJson<T>(url: string, options: FetchJsonOptions): Promise<T> {
+  const coolingMs = providerCooldownRemainingMs(options.provider);
+  if (coolingMs > 0) {
+    throw new ProviderError(
+      options.provider,
+      `${options.provider} 处于限流冷却中（约 ${Math.ceil(coolingMs / 1000)} 秒后重试）`,
+      { retryAfterMs: coolingMs },
+    );
+  }
+
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), options.timeoutMs ?? REQUEST_TIMEOUT_MS);
 
@@ -84,12 +136,24 @@ export async function fetchJson<T>(url: string, options: FetchJsonOptions): Prom
       } catch {
         // Ignore body-read failures; the status code is enough to classify.
       }
+      const retryAfterMs = parseRetryAfter(response.headers.get("retry-after"));
+      if (response.status === 429) {
+        coolDownProvider(
+          options.provider,
+          retryAfterMs ?? DEFAULT_RATE_LIMIT_COOLDOWN_MS,
+        );
+      } else if (response.status >= 500) {
+        coolDownProvider(
+          options.provider,
+          retryAfterMs ?? DEFAULT_SERVER_ERROR_COOLDOWN_MS,
+        );
+      }
       throw new ProviderError(
         options.provider,
         `${options.provider} 返回 HTTP ${response.status}${detail ? `：${detail}` : ""}`,
         {
           status: response.status,
-          retryAfterMs: parseRetryAfter(response.headers.get("retry-after")),
+          retryAfterMs,
         },
       );
     }

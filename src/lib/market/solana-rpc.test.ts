@@ -1,12 +1,18 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { SOL_MINT } from "./config";
 import {
+  clearRpcNodeCooldowns,
   fetchPoolSignatures,
   fetchPoolTransactions,
   parsePoolTradeTransaction,
   type PoolSignature,
   type RpcTransactionResult,
 } from "./solana-rpc";
+
+afterEach(() => {
+  clearRpcNodeCooldowns();
+  vi.useRealTimers();
+});
 
 const MINT = "9raUVuzeWUk53co63M4WXLWPWE4Xc6Lpn7RS9dnkpump";
 const POOL = "CtxHhwboVTtRf1kC4Zwfz8Zf8bNW78N2uuR3oZX5VFKb";
@@ -215,6 +221,50 @@ describe("fetchPoolSignatures", () => {
         fetchImpl,
       }),
     ).rejects.toThrow(/Solana RPC 请求失败/);
+  });
+
+  it("skips a rate-limited node on later calls and honors Retry-After", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_798_193_125_000);
+    const calls: string[] = [];
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      calls.push(url);
+      if (url.includes("limited")) {
+        return new Response("too many requests", {
+          status: 429,
+          headers: { "retry-after": "60" },
+        });
+      }
+      return Response.json({ jsonrpc: "2.0", id: 1, result: [] });
+    }) as typeof fetch;
+    const rpcUrls = ["https://limited.example", "https://healthy.example"];
+
+    await fetchPoolSignatures(POOL, { rpcUrls, fetchImpl });
+    expect(calls).toEqual(["https://limited.example", "https://healthy.example"]);
+
+    calls.length = 0;
+    await fetchPoolSignatures(POOL, { rpcUrls, fetchImpl });
+    expect(calls).toEqual(["https://healthy.example"]);
+
+    calls.length = 0;
+    vi.setSystemTime(Date.now() + 61_000);
+    await fetchPoolSignatures(POOL, { rpcUrls, fetchImpl });
+    expect(calls).toEqual(["https://limited.example", "https://healthy.example"]);
+  });
+
+  it("fails fast without network calls when every node is cooling down", async () => {
+    const fetchMock = vi.fn(async () => new Response("limited", { status: 429 }));
+    const rpcUrls = ["https://limited-a.example", "https://limited-b.example"];
+    await expect(
+      fetchPoolSignatures(POOL, { rpcUrls, fetchImpl: fetchMock as unknown as typeof fetch }),
+    ).rejects.toThrow(/HTTP 429/);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    await expect(
+      fetchPoolSignatures(POOL, { rpcUrls, fetchImpl: fetchMock as unknown as typeof fetch }),
+    ).rejects.toThrow(/限流冷却中/);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });
 

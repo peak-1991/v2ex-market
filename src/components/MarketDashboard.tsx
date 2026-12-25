@@ -12,6 +12,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { getLeaderboardRange, LEADERBOARD_RANGES } from "@/lib/market/config";
 import {
   formatClock,
   formatCompactUsd,
@@ -30,6 +31,7 @@ import {
 import type {
   ApiErrorBody,
   Leaderboard,
+  LeaderboardRangeKey,
   MarketSnapshot,
   ProviderId,
   SolanaPrice,
@@ -375,7 +377,8 @@ function PageFooter({ snapshot }: { snapshot: MarketSnapshot | null }) {
         {sources.length > 0
           ? `本次数据来源：${sources.join(" · ")}。`
           : "数据来源：Solana 公共 RPC（主池链上逐笔成交，GeckoTerminal 兜底）、Jupiter（$V2EX 与 SOL 价格、24h 涨跌与市值）、Kraken / Coinbase（SOL 价格兜底）、CoinPaprika（SOL 24h 指标兜底）。"}
-        龙虎榜统计主池近 24 小时成交并按交易钱包地址聚合；价格、SOL 指标与榜单每 30 秒刷新，时间均为北京时间（UTC+8）。
+        龙虎榜统计主池成交并按交易钱包地址聚合：近 24 小时榜随链上同步实时更新，近 7 天 / 1 个月 / 半年 / 一年榜每日北京时间
+        08:00 统计一次；价格与 SOL 指标每 30 秒刷新，时间均为北京时间（UTC+8）。
       </p>
       <p>本页面不提供投资建议，数字资产价格波动较大，请自行研究并注意风险。</p>
     </footer>
@@ -386,10 +389,12 @@ function BoardCard({
   config,
   entries,
   active = false,
+  windowLabel,
 }: {
   config: BoardConfig;
   entries: TraderRankEntry[];
   active?: boolean;
+  windowLabel: string;
 }) {
   const Icon = config.icon;
   const maxValue = entries.reduce((max, entry) => Math.max(max, config.metric(entry)), 0);
@@ -411,7 +416,9 @@ function BoardCard({
       </header>
 
       {entries.length === 0 ? (
-        <p className="board-empty">近 24 小时暂无{config.emptyLabel}记录。</p>
+        <p className="board-empty">
+          {windowLabel}暂无{config.emptyLabel}记录。
+        </p>
       ) : (
         <ol className="board-list">
           {entries.map((entry) => {
@@ -494,30 +501,180 @@ function BoardCard({
   );
 }
 
+function RangeTabs({
+  value,
+  onChange,
+}: {
+  value: LeaderboardRangeKey;
+  onChange: (next: LeaderboardRangeKey) => void;
+}) {
+  return (
+    <Tabs value={value} onValueChange={(next) => onChange(next as LeaderboardRangeKey)}>
+      <TabsList aria-label="切换统计周期" className="range-tabs-list">
+        {LEADERBOARD_RANGES.map((item) => (
+          <TabsTrigger
+            key={item.key}
+            value={item.key}
+            className="range-tabs-trigger"
+            aria-label={item.label}
+            title={item.label}
+          >
+            {item.shortLabel}
+          </TabsTrigger>
+        ))}
+      </TabsList>
+    </Tabs>
+  );
+}
+
 function LeaderboardSection({
   leaderboard,
+  range,
+  onRangeChange,
   mock,
   isValidating,
+  pending,
+  pendingFailed,
   onRetry,
 }: {
   leaderboard: Leaderboard | null;
+  range: LeaderboardRangeKey;
+  onRangeChange: (next: LeaderboardRangeKey) => void;
   mock: boolean;
   isValidating: boolean;
+  /** True while the snapshot on screen still belongs to the previous range. */
+  pending: boolean;
+  /** True when loading the newly selected range failed. */
+  pendingFailed: boolean;
   onRetry: () => Promise<void> | void;
 }) {
   const [activeBoard, setActiveBoard] = useState<BoardKey>("byVolume");
+  const rangeConfig = getLeaderboardRange(range);
+  const windowLabel = leaderboard?.windowLabel ?? rangeConfig.label;
+
+  const header = (
+    <div className="leaderboard-head">
+      <div>
+        <span className="eyebrow">链上资金动向 · {windowLabel}</span>
+        <div className="leaderboard-title-row">
+          <h1 id="leaderboard-title">V2EX 龙虎榜</h1>
+          <Badge variant="secondary" className={SOFT_BADGE}>
+            {windowLabel}
+          </Badge>
+        </div>
+        <p className="leaderboard-desc">
+          {leaderboard?.daily
+            ? `统计 ${providerLabel(leaderboard.source)} 主池 ${leaderboard.windowLabel}成交，按交易钱包地址聚合；长周期榜单每日北京时间 08:00 统计一次。`
+            : `统计 ${leaderboard ? providerLabel(leaderboard.source) : ""} 主池成交，按交易钱包地址聚合，分别给出成交额、买入额、卖出额最高的 10 个钱包。`}
+        </p>
+      </div>
+      {leaderboard ? (
+        <div className="leaderboard-badges">
+          {mock ? (
+            <Badge
+              variant="outline"
+              className="h-6 rounded-full border-[var(--warning-border)] bg-[var(--warning-soft)] px-2.5 text-[11.5px] font-semibold text-[var(--warning)]"
+            >
+              演示数据
+            </Badge>
+          ) : leaderboard.daily ? (
+            <Badge variant="secondary" className={SOFT_BADGE}>
+              <ClockIcon size={13} />
+              每日 08:00 统计
+            </Badge>
+          ) : (
+            <Badge variant="secondary" className={SOFT_BADGE}>
+              <span className="live-dot" aria-hidden="true" />
+              每 30 秒刷新
+            </Badge>
+          )}
+          <Badge variant="secondary" className={SOFT_BADGE}>
+            数据源 {providerLabel(leaderboard.source)}
+          </Badge>
+        </div>
+      ) : null}
+    </div>
+  );
+
+  const rangeToolbar = (
+    <div className="range-toolbar">
+      <RangeTabs value={range} onChange={onRangeChange} />
+      {leaderboard?.daily && leaderboard.asOf ? (
+        <span className="range-hint">
+          每日 08:00 统计 · 本次截至 {formatDateTime(leaderboard.asOf)}（北京时间）
+        </span>
+      ) : null}
+    </div>
+  );
+
+  if (pending) {
+    return (
+      <section className="card leaderboard-card" aria-labelledby="leaderboard-title">
+        <Badge
+          variant="secondary"
+          className={`absolute -top-2.5 -right-2.5 z-10 gap-1.5 px-2.5 text-[11px] font-semibold ${
+            mock ? "bg-amber-400 text-neutral-900" : "bg-emerald-600 text-white"
+          }`}
+        >
+          <span
+            className={`size-1.5 rounded-full ${mock ? "bg-amber-950" : "bg-emerald-200"}`}
+            aria-hidden="true"
+          />
+          {mock ? "Demo" : "Live"}
+        </Badge>
+        {header}
+        {rangeToolbar}
+        {pendingFailed ? (
+          <div className="leaderboard-unavailable" role="status">
+            <AlertTriangleIcon size={20} />
+            <div>
+              <p>{rangeConfig.label}龙虎榜数据暂不可用</p>
+              <p className="leaderboard-unavailable-hint">当前价格不受影响，榜单会自动重试。</p>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="default"
+              className="ml-auto"
+              onClick={onRetry}
+              disabled={isValidating}
+            >
+              <RefreshIcon className={isValidating ? "spin" : undefined} />
+              {isValidating ? "正在重试…" : "重试"}
+            </Button>
+          </div>
+        ) : (
+          <div className="leaderboard-unavailable" role="status" aria-live="polite">
+            <RefreshIcon size={20} className="spin" />
+            <div>
+              <p>正在统计{rangeConfig.label}龙虎榜…</p>
+              <p className="leaderboard-unavailable-hint">
+                长周期榜单读取每日 08:00 快照，稍等片刻。
+              </p>
+            </div>
+          </div>
+        )}
+      </section>
+    );
+  }
 
   if (!leaderboard) {
     return (
       <section className="card leaderboard-card" aria-labelledby="leaderboard-title">
-        <div className="leaderboard-head">
-          <div>
-            <span className="eyebrow">链上资金动向</span>
-            <div className="leaderboard-title-row">
-              <h1 id="leaderboard-title">V2EX 龙虎榜</h1>
-            </div>
-          </div>
-        </div>
+        <Badge
+          variant="secondary"
+          className={`absolute -top-2.5 -right-2.5 z-10 gap-1.5 px-2.5 text-[11px] font-semibold ${
+            mock ? "bg-amber-400 text-neutral-900" : "bg-emerald-600 text-white"
+          }`}
+        >
+          <span
+            className={`size-1.5 rounded-full ${mock ? "bg-amber-950" : "bg-emerald-200"}`}
+            aria-hidden="true"
+          />
+          {mock ? "Demo" : "Live"}
+        </Badge>
+        {header}
+        {rangeToolbar}
         <div className="leaderboard-unavailable" role="status">
           <AlertTriangleIcon size={20} />
           <div>
@@ -562,38 +719,8 @@ function LeaderboardSection({
         {mock ? "Demo" : "Live"}
       </Badge>
 
-      <div className="leaderboard-head">
-        <div>
-          <span className="eyebrow">链上资金动向 · {leaderboard.windowLabel}</span>
-          <div className="leaderboard-title-row">
-            <h1 id="leaderboard-title">V2EX 龙虎榜</h1>
-            <Badge variant="secondary" className={SOFT_BADGE}>
-              {leaderboard.windowLabel}
-            </Badge>
-          </div>
-          <p className="leaderboard-desc">
-            统计 {providerLabel(leaderboard.source)} 主池成交，按交易钱包地址聚合，分别给出成交额、买入额、卖出额最高的 10 个钱包。
-          </p>
-        </div>
-        <div className="leaderboard-badges">
-          {mock ? (
-            <Badge
-              variant="outline"
-              className="h-6 rounded-full border-[var(--warning-border)] bg-[var(--warning-soft)] px-2.5 text-[11.5px] font-semibold text-[var(--warning)]"
-            >
-              演示数据
-            </Badge>
-          ) : (
-            <Badge variant="secondary" className={SOFT_BADGE}>
-              <span className="live-dot" aria-hidden="true" />
-              每 30 秒刷新
-            </Badge>
-          )}
-          <Badge variant="secondary" className={SOFT_BADGE}>
-            数据源 {providerLabel(leaderboard.source)}
-          </Badge>
-        </div>
-      </div>
+      {header}
+      {rangeToolbar}
 
       <div className="lb-summary">
         <div className="lb-stat">
@@ -680,6 +807,7 @@ function LeaderboardSection({
             config={config}
             entries={leaderboard[config.key]}
             active={config.key === activeBoard}
+            windowLabel={leaderboard.windowLabel}
           />
         ))}
       </div>
@@ -688,8 +816,21 @@ function LeaderboardSection({
         <p>
           覆盖时段：{coverage}（北京时间）· 逐笔成交 {formatInteger(leaderboard.tradeCount)} 笔 ·
           钱包 {formatInteger(leaderboard.walletCount)} 个
+          {leaderboard.daily && leaderboard.asOf
+            ? ` · 每日 08:00 统计，截至 ${formatDateTime(leaderboard.asOf)}`
+            : ""}
         </p>
-        <p>同一实体可能使用多个钱包；榜单仅统计主池最近 24 小时成交，最多取上游最近 300 笔。</p>
+        <p>
+          {leaderboard.daily
+            ? `同一实体可能使用多个钱包；${leaderboard.windowLabel}榜单每日北京时间 08:00 统计一次${
+                leaderboard.complete === false
+                  ? "，链上成交历史仍在累积，数据尚不完整"
+                  : ""
+              }。`
+            : leaderboard.source === "geckoterminal"
+              ? "同一实体可能使用多个钱包；榜单仅统计主池最近 24 小时成交，最多取上游最近 300 笔。"
+              : "同一实体可能使用多个钱包；榜单仅统计主池最近 24 小时链上成交，随页面刷新持续同步。"}
+        </p>
       </div>
     </section>
   );
@@ -702,8 +843,11 @@ export function MarketDashboard({
   initialSnapshot: MarketSnapshot | null;
   initialError?: string | null;
 }) {
+  const [range, setRange] = useState<LeaderboardRangeKey>(
+    initialSnapshot?.meta.leaderboardRange ?? "24h",
+  );
   const { data, error, isValidating, mutate } = useSWR<MarketSnapshot, ApiRequestError>(
-    "/api/market",
+    range === "24h" ? "/api/market" : `/api/market?range=${range}`,
     fetchSnapshot,
     {
       fallbackData: initialSnapshot ?? undefined,
@@ -730,7 +874,10 @@ export function MarketDashboard({
   const errorMessage = error?.message ?? (snapshot ? null : initialError);
   const token = snapshot?.token ?? null;
   const solana = snapshot?.solana ?? null;
-  const leaderboard = snapshot?.leaderboard ?? null;
+  // While a new range is loading, SWR keeps the previous snapshot; don't show
+  // the old window's board under the newly selected range.
+  const rangePending = Boolean(snapshot && snapshot.meta.leaderboardRange !== range);
+  const leaderboard = snapshot && !rangePending ? snapshot.leaderboard : null;
   const showRefreshError = Boolean(error && snapshot);
 
   const links = token
@@ -895,8 +1042,12 @@ export function MarketDashboard({
 
               <LeaderboardSection
                 leaderboard={leaderboard}
+                range={range}
+                onRangeChange={setRange}
                 mock={snapshot.meta.mock}
                 isValidating={isValidating}
+                pending={rangePending}
+                pendingFailed={rangePending && Boolean(error)}
                 onRetry={handleRefresh}
               />
 
@@ -909,7 +1060,7 @@ export function MarketDashboard({
                         <h2 id="method-title">龙虎榜说明</h2>
                       </div>
                       <Badge variant="secondary" className={SOFT_BADGE}>
-                        {leaderboard?.windowLabel ?? "近 24 小时"}
+                        {leaderboard?.windowLabel ?? getLeaderboardRange(range).label}
                       </Badge>
                     </div>
 
@@ -918,7 +1069,9 @@ export function MarketDashboard({
                         <dt>数据来源</dt>
                         <dd>
                           {leaderboard?.source === "solana-rpc"
-                            ? `Solana 公共 RPC · ${token.primaryPool.dex} 主池链上逐笔成交`
+                            ? `Solana 公共 RPC · ${token.primaryPool.dex} 主池链上逐笔成交${
+                                leaderboard.daily ? "（每日 08:00 快照）" : ""
+                              }`
                             : leaderboard?.source === "mock"
                               ? `演示数据 · ${token.primaryPool.dex} 主池逐笔成交`
                               : `GeckoTerminal · ${token.primaryPool.dex} 主池逐笔成交`}
@@ -947,9 +1100,13 @@ export function MarketDashboard({
                       <div>
                         <dt>统计窗口</dt>
                         <dd>
-                          {leaderboard?.source === "solana-rpc"
-                            ? "近 24 小时（链上逐笔同步）"
-                            : "近 24 小时（上游最多返回 300 笔）"}
+                          {leaderboard?.daily
+                            ? `${leaderboard.windowLabel}（每日北京时间 08:00 统计一次${
+                                leaderboard.asOf ? `，截至 ${formatDateTime(leaderboard.asOf)}` : ""
+                              }）`
+                            : leaderboard?.source === "solana-rpc"
+                              ? "近 24 小时（链上逐笔同步，实时更新）"
+                              : "近 24 小时（上游最多返回 300 笔）"}
                         </dd>
                       </div>
                       <div>
@@ -1016,8 +1173,9 @@ export function MarketDashboard({
                       <li>
                         <AlertTriangleIcon size={16} />
                         <span>
-                          龙虎榜由链上成交地址聚合而来，同一实体可能使用多个钱包；榜单仅反映主池近 24
-                          小时成交，不代表全部链上交易。
+                          龙虎榜由链上成交地址聚合而来，同一实体可能使用多个钱包；榜单仅反映主池
+                          {leaderboard?.windowLabel ?? getLeaderboardRange(range).label}
+                          成交，不代表全部链上交易。
                         </span>
                       </li>
                       <li>

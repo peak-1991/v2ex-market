@@ -35,6 +35,7 @@ describe("buildLeaderboard", () => {
     const board = buildLeaderboard(TRADES, { source: "geckoterminal" });
 
     expect(board.source).toBe("geckoterminal");
+    expect(board.windowKey).toBe("24h");
     expect(board.windowLabel).toBe("近 24 小时");
     expect(board.windowSeconds).toBe(86_400);
     expect(board.limit).toBe(10);

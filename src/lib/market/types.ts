@@ -62,6 +62,13 @@ export interface SolanaPrice extends SolanaSpotPrice {
   marketCapUsd: number | null;
 }
 
+/**
+ * Leaderboard windows. `24h` is live (Solana RPC + D1 incremental sync);
+ * the longer windows are settled once a day at 08:00 Beijing time from D1
+ * trade history, so they stay within upstream rate limits.
+ */
+export type LeaderboardRangeKey = "24h" | "7d" | "30d" | "180d" | "365d";
+
 /** One wallet aggregated over the leaderboard window. */
 export interface TraderRankEntry {
   /** 1-based position inside the board this entry belongs to. */
@@ -90,8 +97,22 @@ export interface TraderRankEntry {
  * total volume, buy volume and sell volume.
  */
 export interface Leaderboard {
+  /** Which window this board covers. */
+  windowKey: LeaderboardRangeKey;
   windowLabel: string;
   windowSeconds: number;
+  /**
+   * For daily-settled windows: the 08:00 Beijing boundary this snapshot is
+   * cut at (ISO 8601). Absent on the live 24h board.
+   */
+  asOf?: string | null;
+  /** True when the board comes from a daily 08:00 snapshot (windows > 24h). */
+  daily?: boolean;
+  /**
+   * False when the synced D1 trade history does not reach back to the start
+   * of the window yet (fresh deployment or missing history).
+   */
+  complete?: boolean;
   /** Maximum number of wallets kept per board. */
   limit: number;
   /** Valid trades captured in the window. */
@@ -128,6 +149,8 @@ export interface MarketSnapshot {
   leaderboard: Leaderboard | null;
   meta: {
     generatedAt: string;
+    /** Leaderboard window this snapshot was requested for. */
+    leaderboardRange: LeaderboardRangeKey;
     sources: SnapshotSources;
     warnings: string[];
     mock: boolean;

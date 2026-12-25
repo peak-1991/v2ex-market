@@ -5,8 +5,13 @@ import {
   loadChainTrades,
   syncPoolTrades,
 } from "./chain-leaderboard";
-import { LEADERBOARD_WINDOW_SECONDS, RPC_SCAN_RETENTION_BUFFER_SECONDS, SOL_MINT } from "./config";
-import type { RpcTransactionResult } from "./solana-rpc";
+import {
+  LEADERBOARD_WINDOW_SECONDS,
+  RPC_SCAN_RETENTION_BUFFER_SECONDS,
+  SOL_MINT,
+  TRADE_RETENTION_SECONDS,
+} from "./config";
+import { clearRpcNodeCooldowns, type RpcTransactionResult } from "./solana-rpc";
 import { insertTradeScans, loadPoolTrades } from "./trade-store";
 
 const MINT = "9raUVuzeWUk53co63M4WXLWPWE4Xc6Lpn7RS9dnkpump";
@@ -103,6 +108,7 @@ function openDb(): TestD1 {
 afterEach(() => {
   db?.close();
   db = null;
+  clearRpcNodeCooldowns();
 });
 
 function baseState(): RpcMockState {
@@ -275,6 +281,62 @@ describe("syncPoolTrades", () => {
       .bind(POOL)
       .all<{ signature: string }>();
     expect(results.map((row) => row.signature)).toEqual(["sig-buffer"]);
+  });
+
+  it("retains trades for the daily long-range snapshots and prunes only expired rows", async () => {
+    const database = openDb();
+    const fiveDaysAgo = NOW_SEC - LEADERBOARD_WINDOW_SECONDS - 5 * 86_400;
+    const tooOld = NOW_SEC - TRADE_RETENTION_SECONDS - 3_600;
+    await insertTradeScans(
+      database,
+      POOL,
+      [
+        {
+          signature: "sig-5d",
+          blockTime: fiveDaysAgo,
+          trade: {
+            signature: "sig-5d",
+            wallet: WALLET_A,
+            side: "buy",
+            baseAmount: 100,
+            quoteAmountSol: 2,
+            blockTime: fiveDaysAgo,
+          },
+        },
+        {
+          signature: "sig-too-old",
+          blockTime: tooOld,
+          trade: {
+            signature: "sig-too-old",
+            wallet: WALLET_B,
+            side: "sell",
+            baseAmount: 100,
+            quoteAmountSol: 1,
+            blockTime: tooOld,
+          },
+        },
+        {
+          signature: "sig-old-scan",
+          blockTime: sinceSec - RPC_SCAN_RETENTION_BUFFER_SECONDS - 60,
+          trade: null,
+        },
+      ],
+      new Date(NOW_MS).toISOString(),
+    );
+
+    const state = baseState();
+    state.signatures = [];
+    await syncPoolTrades(database, POOL, MINT, {
+      nowMs: NOW_MS,
+      rpcUrls: [RPC_URL],
+      fetchImpl: makeRpcFetch(state),
+    });
+
+    const { results } = await database
+      .prepare("SELECT signature FROM market_pool_trade_scans WHERE pool_address = ?1 ORDER BY signature")
+      .bind(POOL)
+      .all<{ signature: string }>();
+    expect(results.map((row) => row.signature)).toEqual(["sig-5d"]);
   });
 
   it("flags truncation when the signature list hits the RPC limit", async () => {
