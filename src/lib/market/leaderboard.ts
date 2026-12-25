@@ -12,12 +12,16 @@ import type {
   TraderRankEntry,
 } from "./types";
 
-interface WalletAggregate {
+/** Per-wallet totals over a window, either aggregated from raw trades or from daily stats. */
+export interface WalletTradeTotals {
   address: string;
   buyVolumeUsd: number;
   sellVolumeUsd: number;
   buyCount: number;
   sellCount: number;
+  /** Timestamp of the wallet's first trade in the window (ms). */
+  firstTradeMs: number;
+  /** Timestamp of the wallet's most recent trade in the window (ms). */
   lastTradeMs: number;
 }
 
@@ -37,7 +41,18 @@ export interface BuildLeaderboardOptions {
   source?: ProviderId;
 }
 
-function toEntry(wallet: WalletAggregate, rank: number): TraderRankEntry {
+interface LeaderboardStats {
+  tradeCount: number;
+  walletCount: number;
+  totalVolumeUsd: number;
+  totalBuyVolumeUsd: number;
+  totalSellVolumeUsd: number;
+  fromMs: number;
+  toMs: number;
+  truncated: boolean;
+}
+
+function toEntry(wallet: WalletTradeTotals, rank: number): TraderRankEntry {
   return {
     rank,
     address: wallet.address,
@@ -57,10 +72,10 @@ function toEntry(wallet: WalletAggregate, rank: number): TraderRankEntry {
  * board never lists a wallet that only sold. Ties break on `tieBreak`, then address.
  */
 function rankWallets(
-  wallets: WalletAggregate[],
+  wallets: WalletTradeTotals[],
   limit: number,
-  metric: (wallet: WalletAggregate) => number,
-  tieBreak: (a: WalletAggregate, b: WalletAggregate) => number,
+  metric: (wallet: WalletTradeTotals) => number,
+  tieBreak: (a: WalletTradeTotals, b: WalletTradeTotals) => number,
 ): TraderRankEntry[] {
   return wallets
     .filter((wallet) => metric(wallet) > 0)
@@ -74,61 +89,12 @@ function rankWallets(
     .map((wallet, index) => toEntry(wallet, index + 1));
 }
 
-/**
- * Aggregates raw pool trades by wallet address into three top-N boards:
- * total volume, buy volume and sell volume.
- */
-export function buildLeaderboard(
-  trades: RawTrade[],
-  options: BuildLeaderboardOptions = {},
+function assembleLeaderboard(
+  all: WalletTradeTotals[],
+  stats: LeaderboardStats,
+  options: BuildLeaderboardOptions,
 ): Leaderboard {
   const limit = Math.max(1, Math.floor(options.limit ?? LEADERBOARD_LIMIT));
-  const tradeCap = options.tradeCap ?? LEADERBOARD_TRADE_CAP;
-  const wallets = new Map<string, WalletAggregate>();
-  let validTradeCount = 0;
-  let totalVolumeUsd = 0;
-  let totalBuyVolumeUsd = 0;
-  let totalSellVolumeUsd = 0;
-  let fromMs = Number.POSITIVE_INFINITY;
-  let toMs = Number.NEGATIVE_INFINITY;
-
-  for (const trade of trades) {
-    if (!trade.address || !Number.isFinite(trade.volumeUsd) || trade.volumeUsd < 0) continue;
-    if (trade.kind !== "buy" && trade.kind !== "sell") continue;
-    const ms = Date.parse(trade.timestamp);
-    if (!Number.isFinite(ms)) continue;
-
-    let wallet = wallets.get(trade.address);
-    if (!wallet) {
-      wallet = {
-        address: trade.address,
-        buyVolumeUsd: 0,
-        sellVolumeUsd: 0,
-        buyCount: 0,
-        sellCount: 0,
-        lastTradeMs: ms,
-      };
-      wallets.set(trade.address, wallet);
-    }
-
-    if (trade.kind === "buy") {
-      wallet.buyVolumeUsd += trade.volumeUsd;
-      wallet.buyCount += 1;
-      totalBuyVolumeUsd += trade.volumeUsd;
-    } else {
-      wallet.sellVolumeUsd += trade.volumeUsd;
-      wallet.sellCount += 1;
-      totalSellVolumeUsd += trade.volumeUsd;
-    }
-    if (ms > wallet.lastTradeMs) wallet.lastTradeMs = ms;
-    if (ms < fromMs) fromMs = ms;
-    if (ms > toMs) toMs = ms;
-
-    validTradeCount += 1;
-    totalVolumeUsd += trade.volumeUsd;
-  }
-
-  const all = [...wallets.values()];
 
   const byVolume = rankWallets(
     all,
@@ -157,17 +123,144 @@ export function buildLeaderboard(
     ...(options.daily !== undefined ? { daily: options.daily } : {}),
     ...(options.complete !== undefined ? { complete: options.complete } : {}),
     limit,
-    tradeCount: validTradeCount,
-    walletCount: wallets.size,
-    totalVolumeUsd,
-    totalBuyVolumeUsd,
-    totalSellVolumeUsd,
-    coverageFrom: Number.isFinite(fromMs) ? new Date(fromMs).toISOString() : null,
-    coverageTo: Number.isFinite(toMs) ? new Date(toMs).toISOString() : null,
-    truncated: trades.length >= tradeCap,
+    tradeCount: stats.tradeCount,
+    walletCount: stats.walletCount,
+    totalVolumeUsd: stats.totalVolumeUsd,
+    totalBuyVolumeUsd: stats.totalBuyVolumeUsd,
+    totalSellVolumeUsd: stats.totalSellVolumeUsd,
+    coverageFrom: Number.isFinite(stats.fromMs) ? new Date(stats.fromMs).toISOString() : null,
+    coverageTo: Number.isFinite(stats.toMs) ? new Date(stats.toMs).toISOString() : null,
+    truncated: stats.truncated,
     byVolume,
     byBuy,
     bySell,
     source: options.source ?? "geckoterminal",
   };
+}
+
+/**
+ * Aggregates raw pool trades by wallet address into three top-N boards:
+ * total volume, buy volume and sell volume.
+ */
+export function buildLeaderboard(
+  trades: RawTrade[],
+  options: BuildLeaderboardOptions = {},
+): Leaderboard {
+  const tradeCap = options.tradeCap ?? LEADERBOARD_TRADE_CAP;
+  const wallets = new Map<string, WalletTradeTotals>();
+  let validTradeCount = 0;
+  let totalVolumeUsd = 0;
+  let totalBuyVolumeUsd = 0;
+  let totalSellVolumeUsd = 0;
+  let fromMs = Number.POSITIVE_INFINITY;
+  let toMs = Number.NEGATIVE_INFINITY;
+
+  for (const trade of trades) {
+    if (!trade.address || !Number.isFinite(trade.volumeUsd) || trade.volumeUsd < 0) continue;
+    if (trade.kind !== "buy" && trade.kind !== "sell") continue;
+    const ms = Date.parse(trade.timestamp);
+    if (!Number.isFinite(ms)) continue;
+
+    let wallet = wallets.get(trade.address);
+    if (!wallet) {
+      wallet = {
+        address: trade.address,
+        buyVolumeUsd: 0,
+        sellVolumeUsd: 0,
+        buyCount: 0,
+        sellCount: 0,
+        firstTradeMs: ms,
+        lastTradeMs: ms,
+      };
+      wallets.set(trade.address, wallet);
+    }
+
+    if (trade.kind === "buy") {
+      wallet.buyVolumeUsd += trade.volumeUsd;
+      wallet.buyCount += 1;
+      totalBuyVolumeUsd += trade.volumeUsd;
+    } else {
+      wallet.sellVolumeUsd += trade.volumeUsd;
+      wallet.sellCount += 1;
+      totalSellVolumeUsd += trade.volumeUsd;
+    }
+    if (ms < wallet.firstTradeMs) wallet.firstTradeMs = ms;
+    if (ms > wallet.lastTradeMs) wallet.lastTradeMs = ms;
+    if (ms < fromMs) fromMs = ms;
+    if (ms > toMs) toMs = ms;
+
+    validTradeCount += 1;
+    totalVolumeUsd += trade.volumeUsd;
+  }
+
+  return assembleLeaderboard(
+    [...wallets.values()],
+    {
+      tradeCount: validTradeCount,
+      walletCount: wallets.size,
+      totalVolumeUsd,
+      totalBuyVolumeUsd,
+      totalSellVolumeUsd,
+      fromMs,
+      toMs,
+      truncated: trades.length >= tradeCap,
+    },
+    options,
+  );
+}
+
+/**
+ * Builds the three boards from per-wallet totals that were pre-aggregated
+ * elsewhere (e.g. the daily D1 wallet aggregates). Totals, counts, coverage
+ * and ranking are derived from the same fields as `buildLeaderboard`.
+ */
+export function buildLeaderboardFromTotals(
+  totals: WalletTradeTotals[],
+  options: BuildLeaderboardOptions = {},
+): Leaderboard {
+  const valid: WalletTradeTotals[] = [];
+  let tradeCount = 0;
+  let totalBuyVolumeUsd = 0;
+  let totalSellVolumeUsd = 0;
+  let fromMs = Number.POSITIVE_INFINITY;
+  let toMs = Number.NEGATIVE_INFINITY;
+
+  for (const wallet of totals) {
+    if (!wallet.address) continue;
+    const numbers = [
+      wallet.buyVolumeUsd,
+      wallet.sellVolumeUsd,
+      wallet.buyCount,
+      wallet.sellCount,
+      wallet.firstTradeMs,
+      wallet.lastTradeMs,
+    ];
+    if (!numbers.every((value) => Number.isFinite(value))) continue;
+    if (wallet.buyVolumeUsd < 0 || wallet.sellVolumeUsd < 0) continue;
+    if (wallet.buyCount < 0 || wallet.sellCount < 0) continue;
+    const walletTrades = wallet.buyCount + wallet.sellCount;
+    if (walletTrades <= 0) continue;
+
+    valid.push(wallet);
+    tradeCount += walletTrades;
+    totalBuyVolumeUsd += wallet.buyVolumeUsd;
+    totalSellVolumeUsd += wallet.sellVolumeUsd;
+    if (wallet.firstTradeMs < fromMs) fromMs = wallet.firstTradeMs;
+    if (wallet.lastTradeMs > toMs) toMs = wallet.lastTradeMs;
+  }
+
+  return assembleLeaderboard(
+    valid,
+    {
+      tradeCount,
+      walletCount: valid.length,
+      totalVolumeUsd: totalBuyVolumeUsd + totalSellVolumeUsd,
+      totalBuyVolumeUsd,
+      totalSellVolumeUsd,
+      fromMs,
+      toMs,
+      truncated: false,
+    },
+    options,
+  );
 }

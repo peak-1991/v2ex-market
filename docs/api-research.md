@@ -250,7 +250,7 @@
 | Jupiter Tokens v2（`lite-api.jup.ag`） | 无 Key；实测约 **5 次 / 10 秒 / IP**（`api.jup.ag` 无 Key 文档写 0.5 RPS） | `x-ratelimit-remaining`（实测 4）、`x-ratelimit-reset` | 应用只用它取 $V2EX 概览与 SOL 行情，45 秒缓存 → 每 isolate ≤2 次 / 45 秒 |
 | GeckoTerminal / CoinGecko API v2 | CoinGecko 文档：Demo 套餐 **100 calls/min**，无 Key 为共享 IP 限流；GeckoTerminal 实测约 **5 次快速请求后 429**，无 `x-ratelimit-*` 响应头 | 无 | 仅作兜底；429 后必须冷却，否则每轮轮询都是 429 |
 | Solana `api.mainnet-beta.solana.com` | 官方文档明示为共享公共节点、限流且不适合生产；实测响应头 `x-ratelimit-rps-limit=250`、`x-ratelimit-method-limit=150`、`x-ratelimit-conn-limit=40`、`tier=free`；短时间连续请求约 10–20 次即 429 | `x-ratelimit-rps-*`、`x-ratelimit-method-*`、`x-ratelimit-conn-*` | 第二故障转移节点 |
-| `solana-rpc.publicnode.com` | 免费、由节点方按 IP / 负载限流；无固定额度与 `x-ratelimit-*` 响应头；Allnodes 付费 Token 可提高额度并开放归档 | 无 | 主节点；30 秒轮询 + 15 秒同步去重后，每 isolate 约 1 次签名列表 / 轮询 |
+| `solana-rpc.publicnode.com` | 免费、由节点方按 IP / 负载限流；无固定额度与 `x-ratelimit-*` 响应头；Allnodes 付费 Token 可提高额度并开放归档 | 无 | 主节点；由 Workers Cron 每 5 分钟同步一轮，每轮最多 1 次签名列表 + 25 笔新交易 |
 | CoinPaprika | 免费 **20,000 次 / 月**；全局 **10 req/s / IP**；超限返回 429 / 402 | `ratelimit-limit`（实测 20000）、`ratelimit-remaining`、`ratelimit-reset` | 仅 Jupiter 失败时取 SOL 24h 统计，5 分钟缓存 |
 | Kraken Spot REST | 调用计数器：Starter 上限 15，每秒衰减 0.33，每调用 +1（ledger/trades +2）；超限 `EAPI:Rate limit exceeded` | 无标准限流头 | SOL 现价第一兜底 |
 | Coinbase Exchange REST | 公共端点 **10 req/s / IP**，允许突发到 15；超限 429 `Too Many Requests` | 无标准限流头 | SOL 现价第二兜底 |
@@ -259,45 +259,61 @@
 ### 10.2 策略与实现
 
 1. **HTTP Provider 级冷却（`src/lib/market/http.ts`）**：`fetchJson` 收到 429 时按 `Retry-After`（缺省 30 秒）把该 provider 在 isolate 内冷却，收到 5xx 时按 10 秒（或缺省 10 秒）冷却，上限 15 分钟；冷却期内 `fetchJson` 直接抛出 `ProviderError`（带 `retryAfterMs`），不再发请求。调用方 `cached()` 因此直接返回未过期的 stale 缓存并给出提示，或由服务层切到下一兜底源；冷却结束自动恢复。普通 4xx 不冷却。`clearProviderCooldowns()` 供测试/运维重置。
-2. **Solana RPC 节点级冷却（`src/lib/market/solana-rpc.ts`）**：每个 RPC URL 独立冷却——HTTP 429、JSON-RPC 错误码 429 / 含 rate limit 文案、5xx 分别冷却（`Retry-After` 或 30 秒 / 10 秒，上限 10 分钟）。`rpcCall` 先过滤掉冷却中的节点，当次请求内继续向下一个节点故障转移；如果所有节点都在冷却，直接失败（不发任何网络请求），`loadChainTrades` 随即返回 D1 已缓存成交并附带 warning；`clearRpcNodeCooldowns()` 用于测试。
-3. **链上同步去重（`src/lib/market/service.ts`）**：`loadChainTrades` 外层套 15 秒 isolate 内存缓存（`chain-sync:{pool}`，不做 stale 复用）。并发请求 / SSR + 轮询共用一次 `getSignaturesForAddress` + 新增 `getTransaction`，把 RPC 调用从「每请求 1 次」压到「每 isolate 每 15 秒最多 1 次」。
-4. **保留既有缓存与退避**：价格类 45 秒 TTL + 30 分钟 stale-on-error + 并发去重；GeckoTerminal 龙虎榜兜底 120 秒；SOL 统计兜底 5 分钟；绑定钱包查询 5 分钟 / 失败退避 60 秒；V2EX 慢速爬取器 180 秒批次间隔、401/403/429 退避与配额保护。客户端轮询间隔维持 30 秒，不直接请求任何上游。
-5. **长周期榜单不增加上游请求（第 11 节）**：近 7 天 / 1 个月 / 半年 / 一年只在每天 08:00 后的首次请求从 D1 计算一次并落库，当天其余请求只读 D1 / 内存快照；24 小时榜仍只依赖已有的 RPC 增量同步，不为长周期额外调用任何外部接口。
-6. **请求预算（每个 isolate、单标签页 30 秒轮询）**：正常情况下每 45 秒 ≤2 次 Jupiter、每 15 秒 ≤1 次 RPC 签名列表 + 少量新增交易详情；上游失败时优先命中缓存 / 兜底源，429 源在冷却期内零请求。
+2. **Solana RPC 节点级冷却（`src/lib/market/solana-rpc.ts`）**：每个 RPC URL 独立冷却——HTTP 429、JSON-RPC 错误码 429 / 含 rate limit 文案、5xx 分别冷却（`Retry-After` 或 30 秒 / 10 秒，上限 10 分钟）。`rpcCall` 先过滤掉冷却中的节点，当次请求内继续向下一个节点故障转移；如果所有节点都在冷却，直接失败（不发任何网络请求），cron 同步记录日志并在下一轮重试，已保存的 D1 快照不受影响；`clearRpcNodeCooldowns()` 用于测试。
+3. **请求路径不调用 Solana RPC**：`/api/market` 与 SSR 只读取 D1 的每日 08:00 快照（isolate 内存缓存 5 分钟 + 并发去重），不会触发链上同步。链上同步由 Workers Cron 每 5 分钟执行一轮（见第 11 节），每轮最多 1 次 `getSignaturesForAddress` + `SOLANA_RPC_BATCH_SIZE`（默认 25）次 `getTransaction`，把上游请求固定在低频、可预测的节奏上。
+4. **保留既有缓存与退避**：价格类 45 秒 TTL + 30 分钟 stale-on-error + 并发去重；SOL 统计兜底 5 分钟；绑定钱包查询 5 分钟 / 失败退避 60 秒；V2EX 慢速爬取器 180 秒批次间隔、401/403/429 退避与配额保护（cron 与访问触发共用 D1 `last_run_at` 占位）。客户端轮询间隔维持 30 秒，不直接请求任何上游。
+5. **长区间按天累计（第 11 节）**：新增成交只重建受影响 UTC 日的钱包聚合；三个区间只在每天 08:00 边界从 `market_leaderboard_daily_stats` 的日桶求和并落库，当天其余请求只读 D1 / 内存快照；不一次性读取整个窗口的原始成交，也不为长周期额外调用任何外部接口。
+6. **请求预算**：正常情况下每 45 秒 ≤2 次 Jupiter；Cron 每 5 分钟一轮，链上同步最多 26 次 RPC 子请求 + V2EX 爬取最多 4 次，合计 ≤30 次/调用；上游失败时优先命中缓存 / 兜底源，429 源在冷却期内零请求。
 
 ### 10.3 验证
 
 - 新增 `http.test.ts`：429 按 `Retry-After` 冷却、冷却期内跳过请求且不影响其他 provider、无 `Retry-After` 默认 30 秒、5xx 10 秒、超长 `Retry-After` 封顶 15 分钟、4xx 不冷却、冷却到期恢复。
 - `solana-rpc.test.ts`：429 节点在后续请求被跳过并遵守 `Retry-After`、到期恢复；全部节点冷却时直接失败且不再发网络请求。
-- 全量 16 个测试文件、173 条用例通过；`npm run typecheck` 通过。
+- 全量 18 个测试文件、171 条用例通过；`npm run typecheck` 通过。
 
-## 11. 日期区间龙虎榜：近 24 小时 / 7 天 / 1 个月 / 半年 / 一年（2026-12-25 晚）
+## 11. 日期区间龙虎榜：近 24 小时 / 7 天 / 1 个月（2026-12-25 晚，含后续调整）
 
 ### 11.1 需求与可行性
 
-- 需求：龙虎榜支持近 24 小时、近 7 天、近 1 个月、近半年、近一年五个区间；如果长窗口会触发数据源限流，则改为每天早上 8 点统计。
+- 初始需求：龙虎榜支持近 24 小时、近 7 天、近 1 个月、近半年、近一年五个区间；如果长窗口会触发数据源限流，则改为每天早上 8 点统计。
+- 后续调整：
+  1. 不做实时同步：五个区间统一为每日 08:00 快照；
+  2. 7 天 / 1 个月等长区间改为**按天累计**，不能一次性请求或汇总全部数据，避免触发上游 429；
+  3. 时间维度只保留近 24 小时 / 近 7 天 / 近 1 个月，超出范围的数据不统计并从 D1 删除；
+  4. 链上同步改为 **Workers Cron 定时执行**，不再依赖有人访问 `/api/market`。
 - 历史深度实测（2026-12-25，经本地代理探测 `getSignaturesForAddress(pool, {limit: 1000})` 分页）：
   - `solana-rpc.publicnode.com`：只返回最近 **76 条签名 ≈ 1.2 天**（更早的被节点裁掉）；
   - `api.mainnet-beta.solana.com`：可翻到 **≥30,000 条签名**（最早至少 2026-05，且第 2–6 页是 12 月 9 日约 1.4 小时内 5,000 笔的密集成交），但逐笔 `getTransaction` 回填需要数千次请求，远超 Workers 免费子请求上限与时间预算，免费公共 RPC 也不允许这样跑。
-- 结论：**长窗口不可能临时向上游拉取**；近 24 小时继续实时同步，近 7 天 / 1 个月 / 半年 / 一年改为基于 D1 已累积的成交历史，每天北京时间 **08:00** 结算一次快照。
+- 结论：**长窗口不可能临时向上游拉取**；全部区间只基于 D1 中逐轮增量同步累积的按天聚合，在每天北京时间 **08:00** 结算一次快照。
 
 ### 11.2 设计
 
-- **五个区间**（`src/lib/market/config.ts` 的 `LEADERBOARD_RANGES`）：`24h` 近 24 小时（实时，非快照）、`7d` 近 7 天、`30d` 近 1 个月、`180d` 近半年、`365d` 近一年（后四者 `daily: true`）。
-- **数据保留**：`market_pool_trade_scans` 中原先 24h+1h 清理改为——非成交标记仍在 24h+1h 后清理；**成交行保留 366 天**（`TRADE_RETENTION_SECONDS`），保证 365 天窗口在任意时刻都能覆盖（08:00 边界 + 最多 24h 延迟）。D1 每次清理分两条 `DELETE`，仍走 `(pool_address, block_time)` 索引。
-- **08:00 边界**：北京时间固定 UTC+8 无夏令时，08:00 恰好等于 **00:00 UTC**，所以 `dailySnapshotBoundarySec(nowMs)` 就是当前 UTC 零点（`Math.floor(sec / 86400) * 86400`）。快照的 `as_of` 即该 UTC 零点的 ISO 字符串（在页面上按北京时间显示为当天 08:00）。
-- **新表**（`migrations/0004_market_leaderboard_snapshots.sql`）：`market_leaderboard_snapshots(pool_address, range_key, as_of, computed_at, payload, PRIMARY KEY(pool_address, range_key))`，每个主池 + 区间只保留最新一份快照。
-- **快照内容与计价**：`payload` 是 `Leaderboard` JSON，但金额以 **SOL 计价**（`buildChainLeaderboard(trades, 1)` 的 USD 字段此时是 SOL 数量）。结算时只统计 `block_time ∈ [asOf - windowSeconds, asOf]` 的成交，三榜 Top 10、笔数、钱包数与覆盖时段都固定在边界时刻；读取时按**当前 SOL/USD** 统一缩放为 USD——排序完全不变（同一系数），金额与页面其他部分一样跟随行情。
-- **触发方式**：OpenNext Cloudflare 当前版本不导出 Workers 的 `scheduled`/cron 入口（检索 `@opennextjs/cloudflare` 仅见 Durable Object alarm），所以采用**每天 08:00 后的首次请求惰性结算**：`ensureDailySnapshots(db, pool, nowMs)` 读取当前 `as_of` 的 4 行快照，缺失的区间从 D1 成交一次算出并 `UPSERT` 写回；当天其余请求只读快照（isolate 内存再缓存 5 分钟，`cached()` 并发去重）。数值仍严格以 08:00 为截止，等价于「每天早上八点统计」。
+- **三个区间**（`src/lib/market/config.ts` 的 `LEADERBOARD_RANGES`）：`24h` 近 24 小时、`7d` 近 7 天、`30d` 近 1 个月，全部 `daily: true`；`180d` / `365d` 已移除，解析时按非法值回退到 `24h`。
+- **按天累计**（`migrations/0005_market_leaderboard_daily_stats.sql`）：`market_leaderboard_daily_stats(pool_address, day_start, wallet_address, buy_volume_sol, sell_volume_sol, buy_count, sell_count, first_trade_at, last_trade_at, PRIMARY KEY(pool_address, day_start, wallet_address))`，按 `(pool_address, day_start)` 建索引。`insertTradeScans` 新增成交后只重算受影响的 UTC 日（通常 1 天，幂等 `DELETE` + `INSERT ... SELECT`）；迁移 `0005` 会从已有 `market_pool_trade_scans` 回填最近 31 天的日聚合。
+- **数据保留与清理**：`TRADE_RETENTION_SECONDS = 31 天`（覆盖 30 天窗口 + 1 天缓冲）。每轮 cron 同步开始时清理：非成交标记 `24h + 1h` 前、原始成交与每日聚合 `31 天` 前；迁移 `0005` 同时删除 `range_key` 不在 `24h/7d/30d` 的旧快照以及超出 31 天的原始成交 / 日聚合。D1 不再保留半年 / 一年的过时数据。
+- **08:00 边界**：北京时间固定 UTC+8 无夏令时，08:00 恰好等于 **00:00 UTC**，所以 `dailySnapshotBoundarySec(nowMs)` 就是当前 UTC 零点（`Math.floor(sec / 86400) * 86400`）。快照的 `as_of` 即该 UTC 零点的 ISO 字符串（页面上按北京时间显示为当天 08:00）。快照窗口取 UTC 日桶 `[asOf - windowSeconds, asOf)`（`block_time ∈ [asOf - 窗口, asOf)`）。
+- **快照表**（`migrations/0004_market_leaderboard_snapshots.sql`）：`market_leaderboard_snapshots(pool_address, range_key, as_of, computed_at, payload, PRIMARY KEY(pool_address, range_key))`，每个主池 + 区间只保留最新一份快照。
+- **快照内容与计价**：`payload` 是 `Leaderboard` JSON，金额以 **SOL 计价**；`buildLeaderboardFromTotals` 从日聚合汇总出的钱包总量构建三榜（Top 10、笔数、钱包数、覆盖时段固定在边界时刻）。读取时按**当前 SOL/USD** 统一缩放为 USD——排序完全不变（同一系数），金额与页面其他部分一样跟随行情。
+- **触发方式**：
+  - **Workers Cron（主）**：`src/worker.ts` 自定义入口包装 OpenNext 生成的 `.open-next/worker.js`，转发 `fetch` 并导出 `scheduled`；`wrangler.jsonc` 配置 `triggers.crons: ["*/5 * * * *"]`。每轮 `runScheduledMarketJob` 依次执行：① 限量链上同步（`runScheduledChainSync` → `syncPoolTrades`，1 次签名列表 + ≤25 笔新交易，新增成交只重建受影响 UTC 日，并清理过时数据）；② `ensureDailySnapshots` 检查并结算当前 08:00 边界快照；③ 运行一批 V2EX 慢速爬取（受 D1 `last_run_at` 3 分钟占位约束）。任一步失败只记日志，下一轮重试。
+  - **请求惰性兜底**：`ensureDailySnapshots` 仍可由 08:00 后的首个请求触发（例如 cron 延迟时），但只读 `market_leaderboard_daily_stats` 的日聚合求和，不读原始成交、不调用 RPC；当天其余请求直接读快照（isolate 内存缓存 5 分钟，`cached()` 并发去重）。
 - **历史是否完整**：`loadScanHistoryStart` 取该主池 D1 中最早一条记录（任意类型、`block_time > 0`）；`complete = historyFromSec <= windowStart`。刚部署 / 历史仍在累积时为 `false`，`meta.warnings` 提示「…龙虎榜的链上成交历史仍在累积（已覆盖 … 起），数据尚不完整。」。
-- **接口**：`GET /api/market?range=7d`（`30d` / `180d` / `365d`，缺省或未知值按 `24h`）；响应新增 `meta.leaderboardRange`，`leaderboard` 新增 `windowKey`、`asOf`、`daily`、`complete`（24h 榜保持 `windowKey: "24h"` 且不带后三者）。SSR 首页仍默认 24h。
-- **降级**：未绑定 D1 时请求长区间 → `leaderboard: null` + warning（只有 24h 支持 GeckoTerminal 兜底）；缺 SOL 价格 → `leaderboard: null` + warning；D1 读取失败 → `leaderboard: null` + warning；RPC 同步失败不影响长区间（仍读 D1 快照，24h 才用已缓存成交 / 回退 GeckoTerminal）。
-- **前端**：龙虎榜卡片增加区间切换（`24 小时 / 7 天 / 1 个月 / 半年 / 一年`，标签展示完整名称）；切换时 SWR 带旧数据等待新快照并显示「正在统计…」；长区间展示「每日 08:00 统计」徽标、`本次截至 …（北京时间）`、覆盖时段，以及历史不完整提示；统计口径 / 风险提示 / 页脚文案同步更新。
+- **接口**：`GET /api/market?range=7d`（`24h` / `30d`，缺省或未知值按 `24h`，`180d`/`365d` 视为未知值）；响应带 `meta.leaderboardRange`，`leaderboard` 带 `windowKey`、`asOf`、`daily`、`complete`。SSR 首页默认 `24h`。
+- **降级**：所有区间都依赖 D1：未绑定 D1 / D1 读取失败 / 缺 SOL 价格 → `leaderboard: null` + warning；无捕获成交 → 空榜单 + warning；链上同步失败不影响已保存快照和 cron 中的快照结算（使用已有日聚合）。
+- **前端**：龙虎榜卡片提供 `24 小时 / 7 天 / 1 个月` 三个区间标签（移动端 3 列等宽网格，无滚动条）；切换时 SWR 带旧数据等待新快照并显示「正在统计…」；展示「每日 08:00 统计」徽标、`本次截至 …（北京时间）`、覆盖时段与历史不完整提示；页脚 / 统计口径文案同步为三个区间。
 
 ### 11.3 验证与限制
 
-- 本地迁移 `npx wrangler d1 migrations apply DB --local` 应用 `0004` 后实测：
-  - `GET /api/market`（默认 24h）与 `GET /api/market?range=7d` 均 200；7d 返回 `meta.leaderboardRange: "7d"`、`leaderboard: { windowKey: "7d", windowLabel: "近 7 天", asOf: "2026-12-25T00:00:00.000Z", daily: true, complete: false, source: "solana-rpc", ... }`，并带历史累积 warning；
-  - `market_leaderboard_snapshots` 写入 4 行（180d / 30d / 365d / 7d），快照只统计截至 `2026-12-25T00:00:00Z` 的成交，之后的成交不计入；首页 SSR 正常渲染 5 个区间标签。
-- 新增 `leaderboard-snapshots.test.ts`（边界计算、四个区间的窗口过滤 / 完整度 / 持久化复用 / 缺失区间补算 / 次日边界覆盖、SOL→USD 缩放、范围解析）与 `service.test.ts` 长区间用例（D1 快照、历史不完整警告、RPC 失败仍用 D1、D1 失败、无 D1、缺 SOL 价格、mock 模式）；`chain-leaderboard.test.ts` 补充成交行 366 天保留与清理用例。
-- 限制：历史从部署 / 首次同步起累积——近 7 天榜需运行 7 天、近一年榜需运行 1 年才 `complete: true`；若站点连续超过 24 小时无人访问，24h 同步窗口之外的签名不会被补抓（长周期可能出现缺口）；快照在当天首个请求时落库（不是由独立定时任务在 08:00:00 整点执行），但统计边界固定为 08:00；极端情况下（08:00 前 15 秒内缓存过链上同步结果）边界前最后几秒的成交可能留到下一天快照，属于可忽略的近似。
+- 本地验证：`npm run typecheck` 通过；`npm test` 18 个测试文件、171 条用例全部通过；`npm run cf:build` 成功生成 `.open-next/worker.js`；`npx wrangler deploy --dry-run` 成功打包自定义入口 `src/worker.ts`，`npx wrangler triggers deploy --dry-run` 显示 schedule `*/5 * * * *`。
+- 新增 / 更新测试：
+  - `leaderboard-snapshots.test.ts`：边界计算、三个区间标签与解析、按 UTC 日聚合构建 24h/7d/30d 快照、SOL→USD 缩放、缺失区间从日聚合补算、跨日覆盖、日聚合写入与读取；
+  - `scheduled.test.ts`：无请求时 cron 完成同步 + 清理（31 天原始成交与日聚合）+ 快照结算 + V2EX 爬取；RPC 失败仍用已有日聚合结算；缺少 D1 绑定安全返回；
+  - `chain-sync.test.ts`：Workers env 配置优先级、按配置的池 / RPC 发起同步、失败只记录日志；
+  - `chain-leaderboard.test.ts`：成交保留与日聚合同步清理；
+  - `service.test.ts`：请求只读 D1 不调用 RPC、三个区间独立窗口、历史不完整警告、D1 失败 / 未绑定 / 缺 SOL 价格降级、当日快照复用、mock 区间重标；
+  - `leaderboard.test.ts` 等既有聚合 / 解析 / 缓存 / 爬取器用例保持通过。
+- 限制：
+  - 历史从部署 / 首次同步起累积——24 小时榜需 1 天、7 天榜需 7 天、1 个月榜需 30 天后 `complete: true`；
+  - Cron 每 5 分钟一轮、每轮最多 25 笔新交易（约 7,200 笔/天）；若主池 24 小时新增成交长期超过这个速度，回填会滞后，超过 24 小时签名窗口的成交无法补抓；Cron 某轮失败 5 分钟后自动重试；
+  - 08:00 边界前最后几分钟尚未同步入库的成交不会计入当日已固定的快照（仍保留在 D1，参与之后日期的 7 天 / 30 天窗口）；边界刚过时结算的 24 小时快照对应前一个完整 UTC 日；
+  - 快照以 SOL 计价保存，USD 金额随当前 SOL 价格变化，但钱包排名固定在结算时刻。

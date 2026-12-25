@@ -118,7 +118,7 @@ export function getMockSnapshot(
   const priceSol = MOCK_PRICE / MOCK_SOL_PRICE;
 
   const trades = generateMockTrades(nowSec);
-  // Demo trades only span the last ~21 hours; longer windows relabel the same
+  // Demo trades only span the last ~21 hours; every window relabels the same
   // demo board so the range switcher can be previewed locally, with the
   // daily 08:00 boundary shown like the real daily snapshots.
   const baseLeaderboard = buildLeaderboard(trades, {
@@ -126,12 +126,8 @@ export function getMockSnapshot(
     windowKey: range.key,
     windowLabel: range.label,
     windowSeconds: range.seconds,
-    ...(range.daily
-      ? {
-          asOf: new Date(dailySnapshotBoundarySec(nowSec * 1000) * 1000).toISOString(),
-          daily: true,
-        }
-      : {}),
+    asOf: new Date(dailySnapshotBoundarySec(nowSec * 1000) * 1000).toISOString(),
+    daily: true,
   });
 
   // Demo-only: pretend a few wallets match bound V2EX accounts so the

@@ -2,26 +2,17 @@ import type { D1DatabaseLike } from "../v2ex-wallets/d1";
 import { formatDateTime } from "../format";
 import { cached } from "./cache";
 import {
-  buildChainLeaderboard,
-  loadChainTrades,
-  type ChainTradesResult,
-} from "./chain-leaderboard";
-import {
   CACHE_STALE_MS,
   CACHE_TTL_MS,
-  CHAIN_SYNC_CACHE_TTL_MS,
-  LEADERBOARD_CACHE_TTL_MS,
-  RPC_SIGNATURE_FETCH_LIMIT,
   SOL_STATS_CACHE_TTL_MS,
   getLeaderboardRange,
   getRuntimeConfig,
   type LeaderboardRangeConfig,
   type RuntimeConfig,
 } from "./config";
-import { fetchGtPoolOverview, fetchGtTrades, type RawTrade } from "./geckoterminal";
+import { fetchGtPoolOverview } from "./geckoterminal";
 import { shortError } from "./http";
 import { fetchJupiterOverview, fetchJupiterSol } from "./jupiter";
-import { buildLeaderboard } from "./leaderboard";
 import { loadDailyLeaderboard } from "./leaderboard-snapshots";
 import { getMockSnapshot } from "./mock";
 import {
@@ -42,13 +33,7 @@ import type {
 } from "./types";
 
 const LIVE_CACHE = { ttlMs: CACHE_TTL_MS, staleMs: CACHE_STALE_MS };
-const LEADERBOARD_CACHE = { ttlMs: LEADERBOARD_CACHE_TTL_MS, staleMs: CACHE_STALE_MS };
 const SOL_STATS_CACHE = { ttlMs: SOL_STATS_CACHE_TTL_MS, staleMs: CACHE_STALE_MS };
-/**
- * Shares one chain sync across concurrent requests / poll bursts in an
- * isolate. The sync result is cheap to recompute, so no stale reuse is kept.
- */
-const CHAIN_SYNC_CACHE = { ttlMs: CHAIN_SYNC_CACHE_TTL_MS, staleMs: 0 };
 
 export class MarketDataError extends Error {
   readonly code: string;
@@ -243,37 +228,6 @@ async function loadSolana(): Promise<LoadedSolana> {
   };
 }
 
-/**
- * GeckoTerminal leaderboard loader. Kept as the fallback when D1 / Solana RPC
- * is unavailable (and as the path for environments without a D1 binding).
- */
-async function loadLeaderboardFromGeckoTerminal(
-  cfg: RuntimeConfig,
-): Promise<LoadedNullable<Leaderboard>> {
-  const warnings: string[] = [];
-
-  try {
-    const result = await cached<RawTrade[]>(`gt:trades:${cfg.pool}`, LEADERBOARD_CACHE, () =>
-      fetchGtTrades(cfg.pool),
-    );
-    if (result.stale) {
-      warnings.push("GeckoTerminal 暂时不可用，龙虎榜正在使用缓存数据。");
-    }
-
-    const board = buildLeaderboard(result.value, { source: "geckoterminal" });
-    if (board.truncated) {
-      warnings.push("近 24 小时成交笔数达到上游上限（300 笔），龙虎榜仅统计最近 300 笔交易。");
-    }
-    if (board.tradeCount === 0) {
-      warnings.push("近 24 小时暂无捕获到的主池成交记录，龙虎榜暂无数据。");
-    }
-    return { data: board, source: "geckoterminal", stale: result.stale, warnings };
-  } catch (error) {
-    warnings.push(`龙虎榜数据暂不可用（${shortError(error)}）。`);
-    return { data: null, source: null, stale: false, warnings };
-  }
-}
-
 function requireOverview(
   result: PromiseSettledResult<Loaded<TokenOverview>>,
 ): Loaded<TokenOverview> {
@@ -297,19 +251,6 @@ function unwrapSolana(result: PromiseSettledResult<LoadedSolana>): LoadedSolana 
         statsSource: null,
         stale: false,
         warnings: [`SOL 价格暂不可用（${shortError(result.reason)}）。`],
-      };
-}
-
-function unwrapLeaderboard(
-  result: PromiseSettledResult<LoadedNullable<Leaderboard>>,
-): LoadedNullable<Leaderboard> {
-  return result.status === "fulfilled"
-    ? result.value
-    : {
-        data: null,
-        source: null,
-        stale: false,
-        warnings: [`龙虎榜数据暂不可用（${shortError(result.reason)}）。`],
       };
 }
 
@@ -359,12 +300,12 @@ function assembleSnapshot(params: {
   };
 }
 
-type ChainOutcome =
-  | { ok: true; value: ChainTradesResult }
-  | { ok: false; error: unknown };
-
 /**
- * Long-range (7d / 30d / 180d / 365d) leaderboard from D1 daily snapshots.
+ * Leaderboard for any window from D1 daily snapshots. No Solana RPC call is
+ * made while serving a request: trades are synced into D1 by the background
+ * chain sync (`chain-sync.ts`), and the snapshot is settled lazily at the
+ * 08:00 Beijing boundary from those trades.
+ *
  * The snapshot itself is SOL-denominated; USD values use the current SOL
  * price so ordering stays fixed at the 08:00 settlement while amounts follow
  * the market like the rest of the page.
@@ -375,7 +316,6 @@ async function loadDailyRangeLeaderboard(
   range: LeaderboardRangeConfig,
   nowMs: number,
   solPriceUsd: number | null,
-  chain: ChainOutcome,
 ): Promise<LoadedNullable<Leaderboard>> {
   const warnings: string[] = [];
 
@@ -399,22 +339,6 @@ async function loadDailyRangeLeaderboard(
     return { data: null, source: null, stale: false, warnings };
   }
 
-  if (!chain.ok) {
-    warnings.push(
-      `链上 RPC 暂不可用，${range.label}龙虎榜来自 D1 每日 08:00 快照（${shortError(chain.error)}）。`,
-    );
-  } else {
-    if (chain.value.syncError) {
-      warnings.push(
-        `链上 RPC 同步失败，${range.label}龙虎榜基于已缓存的链上成交（${chain.value.syncError}）。`,
-      );
-    }
-    if (chain.value.remaining > 0) {
-      warnings.push(
-        `正在同步链上成交，剩余 ${chain.value.remaining} 笔待处理，${range.label}快照可能暂不完整。`,
-      );
-    }
-  }
   if (board.complete === false) {
     warnings.push(
       `${range.label}龙虎榜的链上成交历史仍在累积${
@@ -429,124 +353,14 @@ async function loadDailyRangeLeaderboard(
   return { data: board, source: "solana-rpc", stale: false, warnings };
 }
 
-/**
- * Primary leaderboard path when D1 is bound: incremental on-chain sync via
- * free Solana JSON-RPC, cached in D1. The 24h board is live and falls back to
- * GeckoTerminal when the chain sync has no cached trades (e.g. RPC or
- * migration unavailable); longer windows are served from D1 daily 08:00
- * snapshots (see `leaderboard-snapshots.ts`).
- */
-async function getSnapshotWithChainLeaderboard(
-  cfg: RuntimeConfig,
-  db: D1DatabaseLike,
-  nowMs: number,
-  range: LeaderboardRangeConfig,
-): Promise<MarketSnapshot> {
-  // Start the chain sync in parallel with the price requests; the USD
-  // conversion only needs the SOL price once both settle. The short cache
-  // shares one RPC sync across concurrent requests and poll bursts.
-  const chainPromise = cached(`chain-sync:${cfg.pool}`, CHAIN_SYNC_CACHE, () =>
-    loadChainTrades(db, cfg.pool, cfg.mint, {
-      nowMs,
-      rpcUrls: cfg.rpcUrls,
-      maxTransactions: cfg.rpcBatchSize,
-    }),
-  ).then(
-    (result): ChainOutcome => ({ ok: true, value: result.value }),
-    (error: unknown): ChainOutcome => ({ ok: false, error }),
-  );
-
-  const [overviewResult, solanaResult] = await Promise.allSettled([
-    loadOverview(cfg),
-    loadSolana(),
-  ]);
-  const overview = requireOverview(overviewResult);
-  const solanaLoaded = unwrapSolana(solanaResult);
-  const chain = await chainPromise;
-
-  const solPriceUsd =
-    solanaLoaded.data?.priceUsd ??
-    (overview.data.priceSol && overview.data.priceSol > 0
-      ? overview.data.priceUsd / overview.data.priceSol
-      : null);
-
-  let leaderboardLoaded: LoadedNullable<Leaderboard>;
-
-  if (range.daily) {
-    leaderboardLoaded = await loadDailyRangeLeaderboard(
-      cfg,
-      db,
-      range,
-      nowMs,
-      solPriceUsd,
-      chain,
-    );
-  } else if (!chain.ok) {
-    const fallback = await loadLeaderboardFromGeckoTerminal(cfg);
-    leaderboardLoaded = {
-      ...fallback,
-      warnings: [
-        `链上 RPC 暂不可用，龙虎榜已切换至 GeckoTerminal（${shortError(chain.error)}）。`,
-        ...fallback.warnings,
-      ],
-    };
-  } else if (solPriceUsd === null || !(solPriceUsd > 0)) {
-    const fallback = await loadLeaderboardFromGeckoTerminal(cfg);
-    leaderboardLoaded = {
-      ...fallback,
-      warnings: [
-        "缺少 SOL 价格，无法折算链上龙虎榜 USD 成交额，已切换至 GeckoTerminal。",
-        ...fallback.warnings,
-      ],
-    };
-  } else {
-    const chainResult = chain.value;
-    const board = buildChainLeaderboard(chainResult.trades, solPriceUsd, {
-      truncated: chainResult.truncated,
-    });
-    const warnings: string[] = [];
-    if (chainResult.syncError) {
-      warnings.push(
-        `链上 RPC 同步失败，龙虎榜正在使用已缓存的链上成交（${chainResult.syncError}）。`,
-      );
-    }
-    if (chainResult.remaining > 0) {
-      warnings.push(
-        `正在同步链上成交，剩余 ${chainResult.remaining} 笔待处理，龙虎榜可能暂不完整。`,
-      );
-    }
-    if (board.truncated) {
-      warnings.push(
-        `近 24 小时主池签名数达到链上 RPC 上限（${RPC_SIGNATURE_FETCH_LIMIT} 条），龙虎榜仅统计最近 ${RPC_SIGNATURE_FETCH_LIMIT} 条签名涉及的成交。`,
-      );
-    }
-    if (board.tradeCount === 0) {
-      warnings.push("近 24 小时暂无捕获到的主池成交记录，龙虎榜暂无数据。");
-    }
-    leaderboardLoaded = {
-      data: board,
-      source: "solana-rpc",
-      stale: false,
-      warnings,
-    };
-  }
-
-  return assembleSnapshot({
-    overview,
-    solana: solanaLoaded,
-    leaderboard: leaderboardLoaded,
-    nowMs,
-    range: range.key,
-  });
-}
-
 export interface MarketSnapshotOptions {
   nowMs?: number;
-  /** D1 binding; when present the leaderboard uses incremental on-chain sync. */
+  /** D1 binding; every leaderboard window is a daily 08:00 snapshot from D1. */
   db?: D1DatabaseLike | null;
   /**
-   * Leaderboard window. Defaults to the live 24h board; longer windows need
-   * D1 daily snapshots (without D1 they stay null with a warning).
+   * Leaderboard window (24h / 7d / 30d). All windows are settled daily at
+   * 08:00 Beijing time from the daily D1 aggregates; without D1 the
+   * leaderboard stays null with a warning.
    */
   range?: LeaderboardRangeKey;
 }
@@ -560,43 +374,29 @@ export async function getMarketSnapshot(
 
   if (cfg.mock) return getMockSnapshot(nowMs, range.key);
 
-  if (options?.db) {
-    return getSnapshotWithChainLeaderboard(cfg, options.db, nowMs, range);
-  }
-
-  if (range.daily) {
-    const [overviewResult, solanaResult] = await Promise.allSettled([
-      loadOverview(cfg),
-      loadSolana(),
-    ]);
-    const overview = requireOverview(overviewResult);
-    const solanaLoaded = unwrapSolana(solanaResult);
-    const leaderboardLoaded: LoadedNullable<Leaderboard> = {
-      data: null,
-      source: null,
-      stale: false,
-      warnings: [
-        `${range.label}龙虎榜需要 D1 保存的成交历史，当前环境未绑定 D1，仅支持近 24 小时榜单。`,
-      ],
-    };
-    return assembleSnapshot({
-      overview,
-      solana: solanaLoaded,
-      leaderboard: leaderboardLoaded,
-      nowMs,
-      range: range.key,
-    });
-  }
-
-  const [overviewResult, solanaResult, leaderboardResult] = await Promise.allSettled([
+  const [overviewResult, solanaResult] = await Promise.allSettled([
     loadOverview(cfg),
     loadSolana(),
-    loadLeaderboardFromGeckoTerminal(cfg),
   ]);
-
   const overview = requireOverview(overviewResult);
   const solanaLoaded = unwrapSolana(solanaResult);
-  const leaderboardLoaded = unwrapLeaderboard(leaderboardResult);
+
+  const solPriceUsd =
+    solanaLoaded.data?.priceUsd ??
+    (overview.data.priceSol && overview.data.priceSol > 0
+      ? overview.data.priceUsd / overview.data.priceSol
+      : null);
+
+  const leaderboardLoaded: LoadedNullable<Leaderboard> = options?.db
+    ? await loadDailyRangeLeaderboard(cfg, options.db, range, nowMs, solPriceUsd)
+    : {
+        data: null,
+        source: null,
+        stale: false,
+        warnings: [
+          `${range.label}龙虎榜需要 D1 保存的成交历史，当前环境未绑定 D1，暂无榜单数据。`,
+        ],
+      };
 
   return assembleSnapshot({
     overview,

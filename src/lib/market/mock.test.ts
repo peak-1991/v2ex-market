@@ -64,7 +64,8 @@ describe("getMockSnapshot", () => {
     expect(board.limit).toBe(10);
     expect(board.windowKey).toBe("24h");
     expect(board.windowLabel).toBe("近 24 小时");
-    expect(board.daily).toBeUndefined();
+    expect(board.daily).toBe(true);
+    expect(board.asOf).toBe("2026-12-25T00:00:00.000Z");
     expect(board.truncated).toBe(false);
     expect(board.walletCount).toBeGreaterThanOrEqual(30);
     expect(board.tradeCount).toBeGreaterThan(board.walletCount);
@@ -102,16 +103,16 @@ describe("getMockSnapshot", () => {
     expect(to).toBeGreaterThan(from);
   });
 
-  it("relabels the demo board for daily long-range windows", () => {
-    const snapshot = getMockSnapshot(NOW_MS, "180d");
-    expect(snapshot.meta.leaderboardRange).toBe("180d");
+  it("relabels the demo board for every daily window", () => {
+    const snapshot = getMockSnapshot(NOW_MS, "30d");
+    expect(snapshot.meta.leaderboardRange).toBe("30d");
     const board = snapshot.leaderboard;
     expect(board).not.toBeNull();
     if (!board) return;
     expect(board.source).toBe("mock");
-    expect(board.windowKey).toBe("180d");
-    expect(board.windowLabel).toBe("近半年");
-    expect(board.windowSeconds).toBe(180 * 86_400);
+    expect(board.windowKey).toBe("30d");
+    expect(board.windowLabel).toBe("近 1 个月");
+    expect(board.windowSeconds).toBe(30 * 86_400);
     expect(board.daily).toBe(true);
     expect(board.asOf).toBe("2026-12-25T00:00:00.000Z");
     expect(board.byVolume).toHaveLength(10);

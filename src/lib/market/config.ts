@@ -45,18 +45,17 @@ export interface LeaderboardRangeConfig {
   shortLabel: string;
   seconds: number;
   /**
-   * False for the live 24h board (RPC + D1 sync); true for windows settled
-   * once a day at 08:00 Beijing time from D1 trade history.
+   * Every window is settled once a day at 08:00 Beijing time from the D1
+   * trade history. Kept on the config so callers can label the board as a
+   * daily snapshot.
    */
   daily: boolean;
 }
 
 export const LEADERBOARD_RANGES: readonly LeaderboardRangeConfig[] = [
-  { key: "24h", label: "近 24 小时", shortLabel: "24 小时", seconds: 86_400, daily: false },
+  { key: "24h", label: "近 24 小时", shortLabel: "24 小时", seconds: 86_400, daily: true },
   { key: "7d", label: "近 7 天", shortLabel: "7 天", seconds: 7 * 86_400, daily: true },
   { key: "30d", label: "近 1 个月", shortLabel: "1 个月", seconds: 30 * 86_400, daily: true },
-  { key: "180d", label: "近半年", shortLabel: "半年", seconds: 180 * 86_400, daily: true },
-  { key: "365d", label: "近一年", shortLabel: "一年", seconds: 365 * 86_400, daily: true },
 ];
 export const DEFAULT_LEADERBOARD_RANGE: LeaderboardRangeKey = "24h";
 
@@ -72,8 +71,8 @@ export function getLeaderboardRange(key: string | null | undefined): Leaderboard
 }
 
 /**
- * Daily long-range snapshots settle at 08:00 Beijing time. Asia/Shanghai is a
- * fixed UTC+8 offset with no DST, so 08:00 Beijing is exactly 00:00 UTC and
+ * Daily leaderboard snapshots settle at 08:00 Beijing time. Asia/Shanghai is
+ * a fixed UTC+8 offset with no DST, so 08:00 Beijing is exactly 00:00 UTC and
  * the latest boundary is simply the current UTC midnight.
  */
 export function dailySnapshotBoundarySec(nowMs: number): number {
@@ -84,16 +83,11 @@ export function dailySnapshotBoundarySec(nowMs: number): number {
 /** How long a computed daily snapshot bundle is reused in isolate memory. */
 export const LEADERBOARD_SNAPSHOT_CACHE_TTL_MS = 5 * 60_000;
 /**
- * How long a chain sync result is reused in isolate memory. Concurrent
- * requests and SSR + poll bursts share one RPC sync instead of each polling
- * the public nodes.
+ * Raw trades and daily wallet aggregates are kept for 31 days: the 30-day
+ * snapshot is cut at the last 08:00 boundary, so its window can reach back
+ * almost 31 days from now. Older rows are pruned by every cron sync.
  */
-export const CHAIN_SYNC_CACHE_TTL_MS = 15_000;
-/**
- * Trade rows are kept for 366 days: the 365-day daily snapshot is cut at the
- * last 08:00 boundary, so its window can reach back almost 366 days from now.
- */
-export const TRADE_RETENTION_SECONDS = 366 * 24 * 60 * 60;
+export const TRADE_RETENTION_SECONDS = 31 * 24 * 60 * 60;
 
 /**
  * Free public Solana JSON-RPC endpoints used for the primary leaderboard
@@ -105,7 +99,7 @@ export const DEFAULT_SOLANA_RPC_URLS = [
 ];
 /** Max signatures fetched per pool sync (also the hard cap for the window). */
 export const RPC_SIGNATURE_FETCH_LIMIT = 1000;
-/** Max transactions fetched per sync; the rest are backfilled on later polls. */
+/** Max transactions fetched per background sync; the rest are backfilled on later runs. */
 export const DEFAULT_RPC_BATCH_SIZE = 25;
 export const MAX_RPC_BATCH_SIZE = 40;
 /** Parallel getTransaction requests within one sync. */
@@ -146,13 +140,22 @@ export interface RuntimeConfig {
   rpcBatchSize: number;
 }
 
-export function getRuntimeConfig(): RuntimeConfig {
+/** Cloudflare Workers `env` (or any plain env object) for non-Next entry points. */
+export type EnvSource = Record<string, unknown>;
+
+function readEnv(env: EnvSource | undefined, key: string): string | undefined {
+  const value = env?.[key];
+  if (typeof value === "string") return value;
+  return process.env[key];
+}
+
+export function getRuntimeConfig(env?: EnvSource): RuntimeConfig {
   return {
-    mint: process.env.V2EX_MINT?.trim() || DEFAULT_V2EX_MINT,
-    pool: process.env.V2EX_POOL_ADDRESS?.trim() || DEFAULT_V2EX_POOL,
+    mint: readEnv(env, "V2EX_MINT")?.trim() || DEFAULT_V2EX_MINT,
+    pool: readEnv(env, "V2EX_POOL_ADDRESS")?.trim() || DEFAULT_V2EX_POOL,
     // Demo data is a local preview aid only and can never switch on in production.
-    mock: process.env.MARKET_DATA_MODE === "mock" && process.env.NODE_ENV !== "production",
-    rpcUrls: parseRpcUrls(process.env.SOLANA_RPC_URLS),
-    rpcBatchSize: parseRpcBatchSize(process.env.SOLANA_RPC_BATCH_SIZE),
+    mock: readEnv(env, "MARKET_DATA_MODE") === "mock" && process.env.NODE_ENV !== "production",
+    rpcUrls: parseRpcUrls(readEnv(env, "SOLANA_RPC_URLS")),
+    rpcBatchSize: parseRpcBatchSize(readEnv(env, "SOLANA_RPC_BATCH_SIZE")),
   };
 }

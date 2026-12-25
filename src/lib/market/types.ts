@@ -63,11 +63,10 @@ export interface SolanaPrice extends SolanaSpotPrice {
 }
 
 /**
- * Leaderboard windows. `24h` is live (Solana RPC + D1 incremental sync);
- * the longer windows are settled once a day at 08:00 Beijing time from D1
- * trade history, so they stay within upstream rate limits.
+ * Leaderboard windows (`24h`, `7d`, `30d`). All of them are settled once a
+ * day at 08:00 Beijing time from the daily D1 wallet aggregates.
  */
-export type LeaderboardRangeKey = "24h" | "7d" | "30d" | "180d" | "365d";
+export type LeaderboardRangeKey = "24h" | "7d" | "30d";
 
 /** One wallet aggregated over the leaderboard window. */
 export interface TraderRankEntry {
@@ -102,11 +101,11 @@ export interface Leaderboard {
   windowLabel: string;
   windowSeconds: number;
   /**
-   * For daily-settled windows: the 08:00 Beijing boundary this snapshot is
-   * cut at (ISO 8601). Absent on the live 24h board.
+   * The 08:00 Beijing boundary this daily snapshot is cut at (ISO 8601).
+   * Set on every real leaderboard; absent on the demo mock only if omitted.
    */
   asOf?: string | null;
-  /** True when the board comes from a daily 08:00 snapshot (windows > 24h). */
+  /** True when the board comes from a daily 08:00 snapshot (all windows). */
   daily?: boolean;
   /**
    * False when the synced D1 trade history does not reach back to the start

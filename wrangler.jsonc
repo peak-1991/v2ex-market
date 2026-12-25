@@ -1,7 +1,9 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "v2ex-market",
-  "main": ".open-next/worker.js",
+  // Custom entry wrapping the OpenNext-generated worker with a `scheduled`
+  // handler for Cloudflare Cron Triggers (see src/worker.ts).
+  "main": "src/worker.ts",
   "compatibility_date": "2026-12-17",
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "assets": {
@@ -10,6 +12,10 @@
   },
   "observability": {
     "enabled": true
+  },
+  // 每 5 分钟增量同步一轮主池成交并结算每日 08:00 龙虎榜快照，不依赖有人访问。
+  "triggers": {
+    "crons": ["*/5 * * * *"]
   },
   // D1 存放「V2EX 绑定钱包 → 用户名」映射与慢速爬取队列。
   // 本地迁移：npx wrangler d1 migrations apply DB --local

@@ -337,6 +337,17 @@ describe("syncPoolTrades", () => {
       .bind(POOL)
       .all<{ signature: string }>();
     expect(results.map((row) => row.signature)).toEqual(["sig-5d"]);
+
+    // Daily wallet aggregates follow the same 31-day retention window.
+    const { results: dailyRows } = await database
+      .prepare(
+        "SELECT wallet_address, buy_volume_sol, sell_volume_sol FROM market_leaderboard_daily_stats WHERE pool_address = ?1",
+      )
+      .bind(POOL)
+      .all<{ wallet_address: string; buy_volume_sol: number; sell_volume_sol: number }>();
+    expect(dailyRows).toEqual([
+      { wallet_address: WALLET_A, buy_volume_sol: 2, sell_volume_sol: 0 },
+    ]);
   });
 
   it("flags truncation when the signature list hits the RPC limit", async () => {

@@ -1,18 +1,18 @@
 import type { D1DatabaseLike } from "../v2ex-wallets/d1";
 import { cached } from "./cache";
-import { buildChainLeaderboard } from "./chain-leaderboard";
 import {
   LEADERBOARD_RANGES,
   LEADERBOARD_SNAPSHOT_CACHE_TTL_MS,
   dailySnapshotBoundarySec,
   type LeaderboardRangeConfig,
 } from "./config";
+import { buildLeaderboardFromTotals } from "./leaderboard";
 import {
+  loadDailyWindowTotals,
   loadLeaderboardSnapshots,
-  loadPoolTrades,
   loadScanHistoryStart,
   upsertLeaderboardSnapshots,
-  type ScannedPoolTrade,
+  type DailyWalletTotals,
 } from "./trade-store";
 import type {
   Leaderboard,
@@ -21,20 +21,23 @@ import type {
 } from "./types";
 
 /**
- * Daily long-range leaderboards (7d / 30d / 180d / 365d).
+ * Daily leaderboards (24h / 7d / 30d).
  *
- * The free upstreams cannot be polled daily per visitor without hitting 429s
- * and the public Solana RPC does not expose years of transaction history, so
- * longer windows are settled once a day at 08:00 Beijing time (= 00:00 UTC)
- * from the trades already incrementally synced into D1:
- *   1. On the first request after the 08:00 boundary, aggregate every daily
- *      window from D1 trades with `block_time <= boundary`, store the four
- *      boards in `market_leaderboard_snapshots` (SOL-denominated) and reuse
- *      them for the rest of the day.
- *   2. Requests read the stored snapshot for the current boundary; USD values
+ * The free upstreams cannot be polled per visitor without hitting 429s and
+ * public Solana RPCs do not expose long histories cheaply, so all windows are
+ * settled once a day at 08:00 Beijing time (= 00:00 UTC) from the daily
+ * per-wallet aggregates in `market_leaderboard_daily_stats`:
+ *   1. The cron chain sync rolls only the UTC day(s) touched by each new batch
+ *      into daily wallet aggregates; raw history for the whole window is never
+ *      loaded at once.
+ *   2. On the 08:00 boundary (cron settlement, or the first request after it)
+ *      each window sums its UTC day buckets (`[boundary - range, boundary)`),
+ *      stores the boards in `market_leaderboard_snapshots` (SOL-denominated)
+ *      and reuses them for the rest of the day.
+ *   3. Requests read the stored snapshot for the current boundary; USD values
  *      are scaled with the current SOL price so totals follow the market
  *      without changing the ranking (every trade is SOL-denominated).
- *   3. If stored snapshots are missing (e.g. first request of the day in a
+ *   4. If stored snapshots are missing (e.g. first request of the day in a
  *      fresh isolate) they are computed lazily and persisted; concurrent
  *      requests share the computation via `cached()`.
  */
@@ -67,28 +70,38 @@ function parseSnapshotPayload(raw: string): Leaderboard | null {
 }
 
 /**
- * Builds one SOL-denominated daily snapshot from D1 trades. Only trades with
- * `windowStart <= blockTime <= boundary` are counted, so the statistics stay
- * fixed at the 08:00 settlement even though new trades keep arriving in D1.
+ * Builds one SOL-denominated daily snapshot from pre-aggregated daily wallet
+ * totals. Only UTC day buckets inside `[boundary - range, boundary)` are
+ * loaded, so statistics stay fixed at the 08:00 settlement even though new
+ * trades keep arriving in D1.
  */
 export function buildDailySnapshot(
-  trades: ScannedPoolTrade[],
+  totals: DailyWalletTotals[],
   range: LeaderboardRangeConfig,
   asOfSec: number,
   historyFromSec: number | null,
 ): Leaderboard {
   const windowStartSec = asOfSec - range.seconds;
-  const inWindow = trades.filter(
-    (trade) => trade.blockTime >= windowStartSec && trade.blockTime <= asOfSec,
+  return buildLeaderboardFromTotals(
+    totals.map((wallet) => ({
+      address: wallet.address,
+      buyVolumeUsd: wallet.buyVolumeSol,
+      sellVolumeUsd: wallet.sellVolumeSol,
+      buyCount: wallet.buyCount,
+      sellCount: wallet.sellCount,
+      firstTradeMs: wallet.firstTradeAt * 1000,
+      lastTradeMs: wallet.lastTradeAt * 1000,
+    })),
+    {
+      source: "solana-rpc",
+      windowKey: range.key,
+      windowLabel: range.label,
+      windowSeconds: range.seconds,
+      asOf: new Date(asOfSec * 1000).toISOString(),
+      daily: true,
+      complete: historyFromSec !== null && historyFromSec <= windowStartSec,
+    },
   );
-  return buildChainLeaderboard(inWindow, 1, {
-    windowKey: range.key,
-    windowLabel: range.label,
-    windowSeconds: range.seconds,
-    asOf: new Date(asOfSec * 1000).toISOString(),
-    daily: true,
-    complete: historyFromSec !== null && historyFromSec <= windowStartSec,
-  });
 }
 
 function dailyRanges(): LeaderboardRangeConfig[] {
@@ -114,15 +127,14 @@ async function loadOrComputeDailySnapshots(
     return { asOf: asOfIso, asOfSec, snapshots };
   }
 
-  const longestSeconds = ranges.reduce((max, range) => Math.max(max, range.seconds), 0);
-  const trades = await loadPoolTrades(db, pool, asOfSec - longestSeconds, asOfSec);
   const historyFromSec = await loadScanHistoryStart(db, pool);
   const computedAt = new Date(nowMs).toISOString();
   const writes = [];
 
   for (const range of ranges) {
     if (snapshots[range.key]) continue;
-    const board = buildDailySnapshot(trades, range, asOfSec, historyFromSec);
+    const totals = await loadDailyWindowTotals(db, pool, asOfSec - range.seconds, asOfSec);
+    const board = buildDailySnapshot(totals, range, asOfSec, historyFromSec);
     snapshots[range.key] = board;
     writes.push({
       rangeKey: range.key,
@@ -147,7 +159,7 @@ async function loadOrComputeDailySnapshots(
 
 /**
  * Returns the daily snapshots for the current 08:00 Beijing boundary,
- * computing and persisting the missing ones from D1 trade history.
+ * computing and persisting any missing ones from the daily wallet aggregates.
  */
 export async function ensureDailySnapshots(
   db: D1DatabaseLike,
@@ -185,9 +197,8 @@ export function scaleLeaderboardUsd(board: Leaderboard, solPriceUsd: number): Le
 }
 
 /**
- * Loads (or lazily settles) the daily snapshot for a long-range window and
- * converts it to USD at the current SOL price. Returns null for unknown or
- * live (24h) range keys.
+ * Loads (or lazily settles) the daily snapshot for a window and converts it
+ * to USD at the current SOL price. Returns null for unknown range keys.
  */
 export async function loadDailyLeaderboard(
   db: D1DatabaseLike,
@@ -197,7 +208,7 @@ export async function loadDailyLeaderboard(
   nowMs: number,
 ): Promise<Leaderboard | null> {
   const range = LEADERBOARD_RANGES.find((item) => item.key === rangeKey);
-  if (!range?.daily) return null;
+  if (!range) return null;
   const bundle = await ensureDailySnapshots(db, pool, nowMs);
   const snapshot = bundle.snapshots[range.key];
   if (!snapshot) return null;

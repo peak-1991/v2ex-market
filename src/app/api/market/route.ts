@@ -38,6 +38,9 @@ export async function GET(request: Request) {
       waitUntil(runCrawlBatch(db, { env: process.env }));
     }
 
+    // Chain trade sync and daily snapshot settlement run from the Workers cron
+    // trigger (src/worker.ts -> runScheduledMarketJob), never from requests.
+
     const sources = [
       ...new Set(
         [

@@ -13,6 +13,7 @@ import {
 } from "./leaderboard-snapshots";
 import type { ParsedPoolScan } from "./solana-rpc";
 import { insertTradeScans } from "./trade-store";
+import type { LeaderboardRangeKey } from "./types";
 
 const POOL = "CtxHhwboVTtRf1kC4Zwfz8Zf8bNW78N2uuR3oZX5VFKb";
 const WALLET_A = "7Kyu5YgXzhrqoizLmjqQDn1jgHop1HChNPEJuLZ73Z1R";
@@ -82,29 +83,29 @@ describe("dailySnapshotBoundarySec", () => {
 describe("leaderboard range config", () => {
   it("accepts known keys case-insensitively and defaults to 24h", () => {
     expect(parseLeaderboardRange("7D")).toBe("7d");
-    expect(parseLeaderboardRange(" 365d ")).toBe("365d");
-    expect(parseLeaderboardRange("30d")).toBe("30d");
+    expect(parseLeaderboardRange(" 30d ")).toBe("30d");
     expect(parseLeaderboardRange("1y")).toBe("24h");
+    expect(parseLeaderboardRange("180d")).toBe("24h");
+    expect(parseLeaderboardRange("365d")).toBe("24h");
     expect(parseLeaderboardRange(null)).toBe("24h");
     expect(parseLeaderboardRange(undefined)).toBe("24h");
   });
 
-  it("defines the five windows with their labels and daily flags", () => {
+  it("defines the three daily windows with their labels and ranges", () => {
     expect(LEADERBOARD_RANGES.map((range) => [range.key, range.label, range.seconds])).toEqual([
       ["24h", "近 24 小时", 86_400],
       ["7d", "近 7 天", 7 * 86_400],
       ["30d", "近 1 个月", 30 * 86_400],
-      ["180d", "近半年", 180 * 86_400],
-      ["365d", "近一年", 365 * 86_400],
     ]);
+    expect(LEADERBOARD_RANGES.every((range) => range.daily)).toBe(true);
     expect(getLeaderboardRange("7d")).toMatchObject({ key: "7d", daily: true });
-    expect(getLeaderboardRange("24h")).toMatchObject({ key: "24h", daily: false });
-    expect(getLeaderboardRange("nope")).toMatchObject({ key: "24h", daily: false });
+    expect(getLeaderboardRange("24h")).toMatchObject({ key: "24h", daily: true });
+    expect(getLeaderboardRange("nope")).toMatchObject({ key: "24h", daily: true });
   });
 });
 
 describe("ensureDailySnapshots", () => {
-  it("builds SOL-denominated 7d/30d/180d/365d boards cut at the 08:00 boundary", async () => {
+  it("builds SOL-denominated 24h/7d/30d boards from daily aggregates at the 08:00 boundary", async () => {
     const db = openDb();
     await insertTradeScans(
       db,
@@ -115,24 +116,55 @@ describe("ensureDailySnapshots", () => {
         trade("t-recent", BOUNDARY_SEC - 3_600, WALLET_A, "buy", 2),
         trade("t-5d", BOUNDARY_SEC - 5 * DAY, WALLET_B, "sell", 3),
         trade("t-20d", BOUNDARY_SEC - 20 * DAY, WALLET_A, "buy", 4),
-        trade("t-100d", BOUNDARY_SEC - 100 * DAY, WALLET_C, "sell", 5),
-        trade("t-300d", BOUNDARY_SEC - 300 * DAY, WALLET_B, "buy", 6),
-        trade("t-370d", BOUNDARY_SEC - 370 * DAY, WALLET_C, "buy", 7),
+        trade("t-40d", BOUNDARY_SEC - 40 * DAY, WALLET_C, "sell", 5),
       ],
       iso(BOUNDARY_SEC + 10 * 3600),
     );
 
+    const { results: dailyRows } = await db
+      .prepare(
+        "SELECT wallet_address, buy_volume_sol, sell_volume_sol, buy_count, sell_count FROM market_leaderboard_daily_stats WHERE pool_address = ?1 ORDER BY day_start, wallet_address",
+      )
+      .bind(POOL)
+      .all<{
+        wallet_address: string;
+        buy_volume_sol: number;
+        sell_volume_sol: number;
+        buy_count: number;
+        sell_count: number;
+      }>();
+    expect(dailyRows.length).toBeGreaterThanOrEqual(4);
+    expect(
+      dailyRows.find((row) => row.wallet_address === WALLET_A && row.buy_volume_sol === 2),
+    ).toMatchObject({ buy_count: 1, sell_count: 0 });
+
     const bundle = await ensureDailySnapshots(db, POOL, NOW_MS);
     expect(bundle.asOf).toBe(BOUNDARY_ISO);
     expect(bundle.asOfSec).toBe(BOUNDARY_SEC);
-    expect(bundle.snapshots["24h"]).toBeUndefined();
 
-    const {"7d": week, "30d": month, "180d": halfYear, "365d": year} = bundle.snapshots;
+    const { "24h": day, "7d": week, "30d": month } = bundle.snapshots;
+    expect(day).toBeDefined();
     expect(week).toBeDefined();
     expect(month).toBeDefined();
-    expect(halfYear).toBeDefined();
-    expect(year).toBeDefined();
-    if (!week || !month || !halfYear || !year) return;
+    if (!day || !week || !month) return;
+
+    expect(day).toMatchObject({
+      source: "solana-rpc",
+      windowKey: "24h",
+      windowLabel: "近 24 小时",
+      windowSeconds: DAY,
+      asOf: BOUNDARY_ISO,
+      daily: true,
+      complete: true,
+      tradeCount: 1,
+      walletCount: 1,
+      totalVolumeUsd: 2,
+      totalBuyVolumeUsd: 2,
+      totalSellVolumeUsd: 0,
+      coverageFrom: iso(BOUNDARY_SEC - 3_600),
+      coverageTo: iso(BOUNDARY_SEC - 3_600),
+    });
+    expect(day.byVolume.map((entry) => entry.address)).toEqual([WALLET_A]);
 
     expect(week).toMatchObject({
       source: "solana-rpc",
@@ -154,6 +186,7 @@ describe("ensureDailySnapshots", () => {
     expect(week.byVolume.map((entry) => entry.address)).toEqual([WALLET_B, WALLET_A]);
     expect(week.byVolume[0]).toMatchObject({ totalVolumeUsd: 3, netVolumeUsd: -3 });
 
+    // t-40d is outside the 30-day window; t-after is after the boundary.
     expect(month).toMatchObject({
       windowKey: "30d",
       tradeCount: 3,
@@ -163,35 +196,6 @@ describe("ensureDailySnapshots", () => {
     });
     expect(month.byVolume.map((entry) => entry.address)).toEqual([WALLET_A, WALLET_B]);
 
-    expect(halfYear).toMatchObject({
-      windowKey: "180d",
-      tradeCount: 4,
-      totalVolumeUsd: 14,
-      coverageFrom: iso(BOUNDARY_SEC - 100 * DAY),
-      complete: true,
-    });
-    expect(halfYear.byVolume.map((entry) => entry.address)).toEqual([
-      WALLET_A,
-      WALLET_C,
-      WALLET_B,
-    ]);
-
-    // t-370d is outside the 365-day window; t-after is after the boundary.
-    expect(year).toMatchObject({
-      windowKey: "365d",
-      windowLabel: "近一年",
-      windowSeconds: 365 * DAY,
-      tradeCount: 5,
-      totalVolumeUsd: 20,
-      coverageFrom: iso(BOUNDARY_SEC - 300 * DAY),
-      complete: true,
-    });
-    expect(year.byVolume.map((entry) => entry.address)).toEqual([
-      WALLET_B,
-      WALLET_A,
-      WALLET_C,
-    ]);
-
     const { results } = await db
       .prepare(
         "SELECT range_key, as_of FROM market_leaderboard_snapshots WHERE pool_address = ?1 ORDER BY range_key",
@@ -199,14 +203,13 @@ describe("ensureDailySnapshots", () => {
       .bind(POOL)
       .all<{ range_key: string; as_of: string }>();
     expect(results).toEqual([
-      { range_key: "180d", as_of: BOUNDARY_ISO },
+      { range_key: "24h", as_of: BOUNDARY_ISO },
       { range_key: "30d", as_of: BOUNDARY_ISO },
-      { range_key: "365d", as_of: BOUNDARY_ISO },
       { range_key: "7d", as_of: BOUNDARY_ISO },
     ]);
 
     // Once persisted, the rest of the day's requests read the stored rows
-    // without needing the trade rows at all.
+    // without needing the raw trade rows at all.
     await db.prepare("DELETE FROM market_pool_trade_scans WHERE pool_address = ?1").bind(POOL).run();
     clearMarketCache();
     const second = await ensureDailySnapshots(db, POOL, NOW_MS);
@@ -227,19 +230,19 @@ describe("ensureDailySnapshots", () => {
 
     const bundle = await ensureDailySnapshots(db, POOL, NOW_MS);
     const week = bundle.snapshots["7d"];
-    const year = bundle.snapshots["365d"];
+    const month = bundle.snapshots["30d"];
     expect(week).toBeDefined();
-    expect(year).toBeDefined();
-    if (!week || !year) return;
+    expect(month).toBeDefined();
+    if (!week || !month) return;
 
     expect(week.complete).toBe(false);
     expect(week.coverageFrom).toBe(iso(BOUNDARY_SEC - 3 * DAY));
     expect(week.tradeCount).toBe(2);
-    expect(year.complete).toBe(false);
-    expect(year.tradeCount).toBe(2);
+    expect(month.complete).toBe(false);
+    expect(month.tradeCount).toBe(2);
   });
 
-  it("scales stored SOL amounts to USD at read time and ignores live ranges", async () => {
+  it("scales stored SOL amounts to USD at read time for every window", async () => {
     const db = openDb();
     await insertTradeScans(
       db,
@@ -281,7 +284,27 @@ describe("ensureDailySnapshots", () => {
       netVolumeUsd: -50,
     });
 
-    expect(await loadDailyLeaderboard(db, POOL, "24h", 50, NOW_MS)).toBeNull();
+    const day = await loadDailyLeaderboard(db, POOL, "24h", 50, NOW_MS);
+    expect(day).not.toBeNull();
+    expect(day).toMatchObject({
+      source: "solana-rpc",
+      windowKey: "24h",
+      windowLabel: "近 24 小时",
+      windowSeconds: DAY,
+      asOf: BOUNDARY_ISO,
+      daily: true,
+      complete: true,
+      tradeCount: 1,
+      walletCount: 1,
+      totalVolumeUsd: 100,
+      totalBuyVolumeUsd: 100,
+      totalSellVolumeUsd: 0,
+    });
+    expect(day?.byVolume.map((entry) => entry.address)).toEqual([WALLET_A]);
+
+    expect(
+      await loadDailyLeaderboard(db, POOL, "bogus" as LeaderboardRangeKey, 50, NOW_MS),
+    ).toBeNull();
 
     // A different SOL price rescales the same persisted snapshot.
     clearMarketCache();
@@ -290,7 +313,7 @@ describe("ensureDailySnapshots", () => {
     expect(repriced?.byVolume[0]?.totalVolumeUsd).toBeCloseTo(120, 6);
   });
 
-  it("recomputes missing ranges while keeping valid stored snapshots", async () => {
+  it("recomputes missing ranges from daily aggregates while keeping valid stored snapshots", async () => {
     const db = openDb();
     await insertTradeScans(
       db,
@@ -316,12 +339,15 @@ describe("ensureDailySnapshots", () => {
       )
       .bind(POOL)
       .run();
+    // Raw trades are gone, but the daily wallet aggregates remain: missing
+    // ranges are rebuilt from the accumulated daily stats.
     await db.prepare("DELETE FROM market_pool_trade_scans WHERE pool_address = ?1").bind(POOL).run();
     clearMarketCache();
 
     const second = await ensureDailySnapshots(db, POOL, NOW_MS);
     expect(second.snapshots["7d"]?.tradeCount).toBe(42);
-    expect(second.snapshots["30d"]?.tradeCount).toBe(0);
+    expect(second.snapshots["24h"]?.tradeCount).toBe(1);
+    expect(second.snapshots["30d"]?.tradeCount).toBe(1);
     expect(second.snapshots["30d"]?.complete).toBe(false);
   });
 
@@ -344,6 +370,8 @@ describe("ensureDailySnapshots", () => {
     const nextIso = iso(nextBoundarySec);
     const next = await ensureDailySnapshots(db, POOL, (nextBoundarySec + 3_600) * 1000);
     expect(next.asOf).toBe(nextIso);
+    // t-recent is before the next 08:00 boundary's 24h window start.
+    expect(next.snapshots["24h"]?.tradeCount).toBe(0);
     // t-6d12h now sits just outside the shifted 7-day window.
     expect(next.snapshots["7d"]?.tradeCount).toBe(1);
     expect(next.snapshots["7d"]?.totalVolumeUsd).toBe(2);

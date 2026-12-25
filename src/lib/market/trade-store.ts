@@ -87,11 +87,73 @@ export async function loadPoolTrades(
 }
 
 const INSERT_CHUNK_ROWS = 10;
+const DAY_SECONDS = 86_400;
+
+function utcDayStart(blockTimeSec: number): number {
+  return Math.floor(blockTimeSec / DAY_SECONDS) * DAY_SECONDS;
+}
+
+function tradeDays(scans: ParsedPoolScan[]): number[] {
+  const days = new Set<number>();
+  for (const scan of scans) {
+    const blockTime = scan.trade?.blockTime;
+    if (typeof blockTime === "number" && Number.isFinite(blockTime) && blockTime > 0) {
+      days.add(utcDayStart(blockTime));
+    }
+  }
+  return [...days];
+}
+
+/**
+ * Rebuilds one UTC day of wallet aggregates from the raw trade table. The
+ * operation is idempotent (`DELETE` + `INSERT ... SELECT`), so concurrent
+ * isolates syncing the same day converge on the same totals.
+ */
+export async function rebuildDailyStatsForDay(
+  db: D1DatabaseLike,
+  pool: string,
+  dayStartSec: number,
+): Promise<void> {
+  await db
+    .prepare(
+      `DELETE FROM market_leaderboard_daily_stats
+       WHERE pool_address = ?1 AND day_start = ?2`,
+    )
+    .bind(pool, dayStartSec)
+    .run();
+  await db
+    .prepare(
+      `INSERT INTO market_leaderboard_daily_stats
+         (pool_address, day_start, wallet_address, buy_volume_sol, sell_volume_sol,
+          buy_count, sell_count, first_trade_at, last_trade_at)
+       SELECT
+         ?1, ?2, wallet_address,
+         SUM(CASE WHEN side = 'buy' THEN quote_amount_sol ELSE 0 END),
+         SUM(CASE WHEN side = 'sell' THEN quote_amount_sol ELSE 0 END),
+         SUM(CASE WHEN side = 'buy' THEN 1 ELSE 0 END),
+         SUM(CASE WHEN side = 'sell' THEN 1 ELSE 0 END),
+         MIN(block_time),
+         MAX(block_time)
+       FROM market_pool_trade_scans
+       WHERE pool_address = ?1
+         AND is_trade = 1
+         AND block_time >= ?2
+         AND block_time < ?3
+         AND wallet_address IS NOT NULL
+         AND wallet_address != ''
+         AND side IN ('buy', 'sell')
+       GROUP BY wallet_address`,
+    )
+    .bind(pool, dayStartSec, dayStartSec + DAY_SECONDS)
+    .run();
+}
 
 /**
  * Persist scanned signatures (trades and non-trade markers). Uses multi-row
  * `INSERT OR IGNORE` chunks (10 rows * 9 bound params = 90, under D1's 100
  * bound-parameter limit) so each sync is a single round-trip per chunk.
+ * After inserting, only the UTC day(s) touched by this batch are rolled into
+ * the daily wallet aggregates — long-range boards never read raw history.
  */
 export async function insertTradeScans(
   db: D1DatabaseLike,
@@ -132,20 +194,106 @@ export async function insertTradeScans(
       .run();
     inserted += result.meta?.changes ?? 0;
   }
+
+  if (inserted > 0) {
+    for (const dayStart of tradeDays(scans)) {
+      await rebuildDailyStatsForDay(db, pool, dayStart);
+    }
+  }
   return inserted;
+}
+
+export interface DailyWalletTotals {
+  address: string;
+  buyVolumeSol: number;
+  sellVolumeSol: number;
+  buyCount: number;
+  sellCount: number;
+  firstTradeAt: number;
+  lastTradeAt: number;
+}
+
+interface DailyStatsRow {
+  wallet_address: string;
+  buy_volume_sol: number;
+  sell_volume_sol: number;
+  buy_count: number;
+  sell_count: number;
+  first_trade_at: number;
+  last_trade_at: number;
+}
+
+/**
+ * Sums the pre-aggregated daily wallet rows across UTC days
+ * `[fromDayStartSec, toDayStartExclusiveSec)`. This is the only input for
+ * daily leaderboard snapshots, so multi-day windows never scan raw trades.
+ */
+export async function loadDailyWindowTotals(
+  db: D1DatabaseLike,
+  pool: string,
+  fromDayStartSec: number,
+  toDayStartExclusiveSec: number,
+): Promise<DailyWalletTotals[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT
+         wallet_address,
+         SUM(buy_volume_sol) AS buy_volume_sol,
+         SUM(sell_volume_sol) AS sell_volume_sol,
+         SUM(buy_count) AS buy_count,
+         SUM(sell_count) AS sell_count,
+         MIN(first_trade_at) AS first_trade_at,
+         MAX(last_trade_at) AS last_trade_at
+       FROM market_leaderboard_daily_stats
+       WHERE pool_address = ?1 AND day_start >= ?2 AND day_start < ?3
+       GROUP BY wallet_address`,
+    )
+    .bind(pool, fromDayStartSec, toDayStartExclusiveSec)
+    .all<DailyStatsRow>();
+
+  const totals: DailyWalletTotals[] = [];
+  for (const row of results ?? []) {
+    const buyVolumeSol = Number(row.buy_volume_sol);
+    const sellVolumeSol = Number(row.sell_volume_sol);
+    const buyCount = Number(row.buy_count);
+    const sellCount = Number(row.sell_count);
+    const firstTradeAt = Number(row.first_trade_at);
+    const lastTradeAt = Number(row.last_trade_at);
+    if (!row.wallet_address) continue;
+    if (
+      !Number.isFinite(buyVolumeSol) ||
+      !Number.isFinite(sellVolumeSol) ||
+      !Number.isFinite(buyCount) ||
+      !Number.isFinite(sellCount) ||
+      !Number.isFinite(firstTradeAt) ||
+      !Number.isFinite(lastTradeAt)
+    ) {
+      continue;
+    }
+    totals.push({
+      address: row.wallet_address,
+      buyVolumeSol,
+      sellVolumeSol,
+      buyCount,
+      sellCount,
+      firstTradeAt,
+      lastTradeAt,
+    });
+  }
+  return totals;
 }
 
 export interface PruneTradeScansOptions {
   /** Non-trade scan markers older than this (unix seconds) are dropped. */
   scanBeforeSec: number;
-  /** Trade rows older than this (unix seconds) are dropped. */
+  /** Trade rows and daily aggregates older than this (unix seconds) are dropped. */
   tradeBeforeSec: number;
 }
 
 /**
- * Drop scanned rows that are no longer needed. Non-trade markers only guard
- * the live 24h sync window, while trade rows feed the daily long-range
- * snapshots (up to 365 days) and are kept much longer.
+ * Drop rows that are no longer needed. Non-trade markers guard the live 24h
+ * sync window; raw trades and daily wallet aggregates only need to cover the
+ * 30-day snapshot window (31 days with one day of buffer).
  */
 export async function pruneTradeScans(
   db: D1DatabaseLike,
@@ -163,6 +311,13 @@ export async function pruneTradeScans(
     .prepare(
       `DELETE FROM market_pool_trade_scans
        WHERE pool_address = ?1 AND is_trade = 1 AND block_time < ?2`,
+    )
+    .bind(pool, options.tradeBeforeSec)
+    .run();
+  await db
+    .prepare(
+      `DELETE FROM market_leaderboard_daily_stats
+       WHERE pool_address = ?1 AND day_start < ?2`,
     )
     .bind(pool, options.tradeBeforeSec)
     .run();

@@ -55,6 +55,13 @@ export async function syncPoolTrades(
   const sinceSec = nowSec - LEADERBOARD_WINDOW_SECONDS;
   const rpcOptions = { rpcUrls: options.rpcUrls, fetchImpl: options.fetchImpl };
 
+  // Prune before talking to the RPC so stale raw trades / daily aggregates are
+  // cleaned up even when every RPC node is failing.
+  await pruneTradeScans(db, pool, {
+    scanBeforeSec: sinceSec - RPC_SCAN_RETENTION_BUFFER_SECONDS,
+    tradeBeforeSec: nowSec - TRADE_RETENTION_SECONDS,
+  });
+
   const signatures = await fetchPoolSignatures(pool, {
     ...rpcOptions,
     limit: RPC_SIGNATURE_FETCH_LIMIT,
@@ -88,11 +95,6 @@ export async function syncPoolTrades(
       await insertTradeScans(db, pool, result.scans, new Date(nowMs).toISOString());
     }
   }
-
-  await pruneTradeScans(db, pool, {
-    scanBeforeSec: sinceSec - RPC_SCAN_RETENTION_BUFFER_SECONDS,
-    tradeBeforeSec: nowSec - TRADE_RETENTION_SECONDS,
-  });
 
   return {
     signaturesInWindow: inWindow.length,

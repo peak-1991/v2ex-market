@@ -376,9 +376,9 @@ function PageFooter({ snapshot }: { snapshot: MarketSnapshot | null }) {
       <p>
         {sources.length > 0
           ? `本次数据来源：${sources.join(" · ")}。`
-          : "数据来源：Solana 公共 RPC（主池链上逐笔成交，GeckoTerminal 兜底）、Jupiter（$V2EX 与 SOL 价格、24h 涨跌与市值）、Kraken / Coinbase（SOL 价格兜底）、CoinPaprika（SOL 24h 指标兜底）。"}
-        龙虎榜统计主池成交并按交易钱包地址聚合：近 24 小时榜随链上同步实时更新，近 7 天 / 1 个月 / 半年 / 一年榜每日北京时间
-        08:00 统计一次；价格与 SOL 指标每 30 秒刷新，时间均为北京时间（UTC+8）。
+          : "数据来源：Solana 公共 RPC（主池链上逐笔成交）、Jupiter（$V2EX 与 SOL 价格、24h 涨跌与市值）、Kraken / Coinbase（SOL 价格兜底）、CoinPaprika（SOL 24h 指标兜底）。"}
+        龙虎榜统计主池成交并按交易钱包地址聚合：近 24 小时 / 7 天 / 1 个月三个区间均为每日北京时间
+        08:00 统计一次的快照；价格与 SOL 指标每 30 秒刷新，时间均为北京时间（UTC+8）。
       </p>
       <p>本页面不提供投资建议，数字资产价格波动较大，请自行研究并注意风险。</p>
     </footer>
@@ -563,9 +563,9 @@ function LeaderboardSection({
           </Badge>
         </div>
         <p className="leaderboard-desc">
-          {leaderboard?.daily
-            ? `统计 ${providerLabel(leaderboard.source)} 主池 ${leaderboard.windowLabel}成交，按交易钱包地址聚合；长周期榜单每日北京时间 08:00 统计一次。`
-            : `统计 ${leaderboard ? providerLabel(leaderboard.source) : ""} 主池成交，按交易钱包地址聚合，分别给出成交额、买入额、卖出额最高的 10 个钱包。`}
+          {leaderboard
+            ? `统计 ${providerLabel(leaderboard.source)} 主池 ${windowLabel}成交，按交易钱包地址聚合；每日北京时间 08:00 统计一次。`
+            : `统计主池 ${windowLabel}成交，按交易钱包地址聚合；每日北京时间 08:00 统计一次。`}
         </p>
       </div>
       {leaderboard ? (
@@ -577,15 +577,10 @@ function LeaderboardSection({
             >
               演示数据
             </Badge>
-          ) : leaderboard.daily ? (
+          ) : (
             <Badge variant="secondary" className={SOFT_BADGE}>
               <ClockIcon size={13} />
               每日 08:00 统计
-            </Badge>
-          ) : (
-            <Badge variant="secondary" className={SOFT_BADGE}>
-              <span className="live-dot" aria-hidden="true" />
-              每 30 秒刷新
             </Badge>
           )}
           <Badge variant="secondary" className={SOFT_BADGE}>
@@ -649,7 +644,7 @@ function LeaderboardSection({
             <div>
               <p>正在统计{rangeConfig.label}龙虎榜…</p>
               <p className="leaderboard-unavailable-hint">
-                长周期榜单读取每日 08:00 快照，稍等片刻。
+                榜单读取每日 08:00 快照，稍等片刻。
               </p>
             </div>
           </div>
@@ -827,9 +822,7 @@ function LeaderboardSection({
                   ? "，链上成交历史仍在累积，数据尚不完整"
                   : ""
               }。`
-            : leaderboard.source === "geckoterminal"
-              ? "同一实体可能使用多个钱包；榜单仅统计主池最近 24 小时成交，最多取上游最近 300 笔。"
-              : "同一实体可能使用多个钱包；榜单仅统计主池最近 24 小时链上成交，随页面刷新持续同步。"}
+            : `同一实体可能使用多个钱包；${leaderboard.windowLabel}榜单每日北京时间 08:00 统计一次。`}
         </p>
       </div>
     </section>
@@ -1069,20 +1062,18 @@ export function MarketDashboard({
                         <dt>数据来源</dt>
                         <dd>
                           {leaderboard?.source === "solana-rpc"
-                            ? `Solana 公共 RPC · ${token.primaryPool.dex} 主池链上逐笔成交${
-                                leaderboard.daily ? "（每日 08:00 快照）" : ""
-                              }`
+                            ? `Solana 公共 RPC · ${token.primaryPool.dex} 主池链上逐笔成交（每日 08:00 快照）`
                             : leaderboard?.source === "mock"
                               ? `演示数据 · ${token.primaryPool.dex} 主池逐笔成交`
-                              : `GeckoTerminal · ${token.primaryPool.dex} 主池逐笔成交`}
+                              : "暂不可用"}
                         </dd>
                       </div>
                       <div>
                         <dt>钱包识别</dt>
                         <dd>
-                          {leaderboard?.source === "solana-rpc"
-                            ? "成交交易的签名钱包（fee payer）地址"
-                            : "成交记录的 tx_from_address 地址"}
+                          {leaderboard?.source === "mock"
+                            ? "演示数据"
+                            : "成交交易的签名钱包（fee payer）地址"}
                         </dd>
                       </div>
                       <div>
@@ -1104,9 +1095,7 @@ export function MarketDashboard({
                             ? `${leaderboard.windowLabel}（每日北京时间 08:00 统计一次${
                                 leaderboard.asOf ? `，截至 ${formatDateTime(leaderboard.asOf)}` : ""
                               }）`
-                            : leaderboard?.source === "solana-rpc"
-                              ? "近 24 小时（链上逐笔同步，实时更新）"
-                              : "近 24 小时（上游最多返回 300 笔）"}
+                            : `${getLeaderboardRange(range).label}（每日北京时间 08:00 统计一次）`}
                         </dd>
                       </div>
                       <div>
