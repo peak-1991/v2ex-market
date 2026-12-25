@@ -198,6 +198,8 @@ html[data-theme="light"] {
     Arial, sans-serif;
   --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Code",
     Consolas, "Liberation Mono", monospace;
+  /* Desktop dashboard cap: phone/tablet widths stay fluid at 100%. */
+  --content-max: 1720px;
 }
 
 /* ==========================================================================
@@ -344,6 +346,7 @@ svg {
 
 .topbar-inner {
   width: 100%;
+  max-width: var(--content-max);
   margin: 0 auto;
   padding: clamp(10px, 1.2vw, 16px) clamp(14px, 3vw, 44px);
   padding-top: max(clamp(10px, 1.2vw, 16px), env(safe-area-inset-top, 0px));
@@ -488,6 +491,7 @@ svg {
 
 .page {
   width: 100%;
+  max-width: var(--content-max);
   min-width: 0;
   margin: 0 auto;
   padding: clamp(16px, 2vw, 30px) clamp(14px, 3vw, 44px) clamp(36px, 4vw, 64px);
@@ -2558,6 +2562,21 @@ body {
   background: var(--surface-2);
 }
 
+/* Phone/tablet: one board at a time, switched by GlassTabs. */
+.board-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+
+.board-grid .board {
+  display: none;
+}
+
+.board-grid .board.is-active {
+  display: flex;
+}
+
 .board-buy {
   --board-accent: var(--chart-up);
 }
@@ -2870,6 +2889,25 @@ body {
 
   .price-glass-card .price-card-stats {
     justify-content: flex-end;
+  }
+}
+
+/* Desktop layout: replace the mobile tab switcher with three boards side by
+   side, so wide screens use the space as a dashboard instead of stretching
+   one mobile-width list. */
+@media (min-width: 1200px) {
+  .board-toolbar {
+    display: none;
+  }
+
+  .board-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: clamp(12px, 1.1vw, 18px);
+    align-items: stretch;
+  }
+
+  .board-grid .board {
+    display: flex;
   }
 }
 

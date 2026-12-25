@@ -394,16 +394,18 @@ function PageFooter({ snapshot }: { snapshot: MarketSnapshot | null }) {
 function BoardCard({
   config,
   entries,
+  active = false,
 }: {
   config: BoardConfig;
   entries: TraderRankEntry[];
+  active?: boolean;
 }) {
   const Icon = config.icon;
   const maxValue = entries.reduce((max, entry) => Math.max(max, config.metric(entry)), 0);
 
   return (
     <section
-      className={`board board-${config.tone}`}
+      className={`board board-${config.tone}${active ? " is-active" : ""}`}
       id={`board-${config.key}`}
       aria-labelledby={`board-${config.key}-title`}
     >
@@ -547,7 +549,6 @@ function LeaderboardSection({
     );
   }
 
-  const activeConfig = BOARDS.find((board) => board.key === activeBoard) ?? BOARDS[0];
   const top = leaderboard.byVolume[0] ?? null;
   const netVolumeUsd = leaderboard.totalBuyVolumeUsd - leaderboard.totalSellVolumeUsd;
   const coverage =
@@ -663,9 +664,16 @@ function LeaderboardSection({
         />
       </div>
 
-      {activeConfig ? (
-        <BoardCard config={activeConfig} entries={leaderboard[activeConfig.key]} />
-      ) : null}
+      <div className="board-grid">
+        {BOARDS.map((config) => (
+          <BoardCard
+            key={config.key}
+            config={config}
+            entries={leaderboard[config.key]}
+            active={config.key === activeBoard}
+          />
+        ))}
+      </div>
 
       <div className="leaderboard-foot">
         <p>
