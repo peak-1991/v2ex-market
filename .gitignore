@@ -1,0 +1,27 @@
+# dependencies
+node_modules/
+
+# next / opennext / wrangler
+.next/
+.open-next/
+.wrangler/
+.turbo/
+*.tsbuildinfo
+next-env.d.ts
+
+# tests & tooling
+coverage/
+.playwright-mcp/
+playwright-report/
+test-results/
+
+# env & secrets
+.env
+.env.*
+!.env.example
+.dev.vars
+
+# misc
+.DS_Store
+Thumbs.db
+*.log

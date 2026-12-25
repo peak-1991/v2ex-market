@@ -1,0 +1,25 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "v2ex-market",
+  "main": ".open-next/worker.js",
+  "compatibility_date": "2026-12-17",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "assets": {
+    "directory": ".open-next/assets",
+    "binding": "ASSETS"
+  },
+  "observability": {
+    "enabled": true
+  },
+  // D1 存放「V2EX 绑定钱包 → 用户名」映射与慢速爬取队列。
+  // 本地迁移：npx wrangler d1 migrations apply DB --local
+  // 线上迁移：npx wrangler d1 migrations apply DB --remote
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "v2ex-market-db",
+      "database_id": "5dd2361c-6215-4ce0-8a0b-df6601fcd117",
+      "migrations_dir": "migrations"
+    }
+  ]
+}

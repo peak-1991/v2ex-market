@@ -1,0 +1,132 @@
+export type ProviderId =
+  | "geckoterminal"
+  | "dexscreener"
+  | "kraken"
+  | "coinbase"
+  | "mock";
+
+export interface TxnStats {
+  buys: number;
+  sells: number;
+  buyers?: number | null;
+  sellers?: number | null;
+  uniqueTraders?: number | null;
+}
+
+export interface PoolSummary {
+  address: string;
+  dex: string;
+  pairLabel: string;
+  liquidityUsd: number | null;
+  volume24hUsd: number | null;
+  priceUsd: number | null;
+  priceSol: number | null;
+  createdAt: string | null;
+  feePct: number | null;
+}
+
+export interface TokenOverview {
+  mint: string;
+  name: string;
+  symbol: string;
+  priceUsd: number;
+  /** Price of one token in SOL, when available. */
+  priceSol: number | null;
+  change24hPct: number | null;
+  high24hUsd: number | null;
+  low24hUsd: number | null;
+  volume24hUsd: number | null;
+  liquidityUsd: number | null;
+  marketCapUsd: number | null;
+  fdvUsd: number | null;
+  txns24h: TxnStats | null;
+  imageUrl: string | null;
+  websites: { label: string; url: string }[];
+  socials: { type: string; url: string }[];
+  primaryPool: PoolSummary;
+}
+
+/** Spot price of SOL/USD from a centralised exchange. */
+export interface SolanaPrice {
+  priceUsd: number;
+  source: ProviderId;
+}
+
+/** One wallet aggregated over the leaderboard window. */
+export interface TraderRankEntry {
+  /** 1-based position inside the board this entry belongs to. */
+  rank: number;
+  address: string;
+  buyVolumeUsd: number;
+  sellVolumeUsd: number;
+  /** buyVolumeUsd + sellVolumeUsd */
+  totalVolumeUsd: number;
+  /** buyVolumeUsd - sellVolumeUsd */
+  netVolumeUsd: number;
+  buyCount: number;
+  sellCount: number;
+  tradeCount: number;
+  /** ISO 8601 timestamp of the wallet's most recent captured trade. */
+  lastTradeAt: string;
+  /**
+   * V2EX username whose bound Solana wallet matches this address.
+   * Present only when the D1 bound-wallet mapping contains the address.
+   */
+  v2exUsername?: string | null;
+}
+
+/**
+ * Top wallets captured from recent main-pool trades, ranked three ways:
+ * total volume, buy volume and sell volume.
+ */
+export interface Leaderboard {
+  windowLabel: string;
+  windowSeconds: number;
+  /** Maximum number of wallets kept per board. */
+  limit: number;
+  /** Valid trades captured in the window. */
+  tradeCount: number;
+  /** Distinct wallets captured in the window. */
+  walletCount: number;
+  totalVolumeUsd: number;
+  totalBuyVolumeUsd: number;
+  totalSellVolumeUsd: number;
+  coverageFrom: string | null;
+  coverageTo: string | null;
+  /**
+   * True when the upstream trade list hit its cap (newest 300 trades), so
+   * older trades inside the window may be missing.
+   */
+  truncated: boolean;
+  byVolume: TraderRankEntry[];
+  byBuy: TraderRankEntry[];
+  bySell: TraderRankEntry[];
+  source: ProviderId;
+}
+
+export interface SnapshotSources {
+  overview: ProviderId;
+  solana: ProviderId | null;
+  leaderboard: ProviderId | null;
+}
+
+export interface MarketSnapshot {
+  token: TokenOverview;
+  solana: SolanaPrice | null;
+  leaderboard: Leaderboard | null;
+  meta: {
+    generatedAt: string;
+    sources: SnapshotSources;
+    warnings: string[];
+    mock: boolean;
+  };
+}
+
+export interface ApiErrorBody {
+  error: {
+    code: string;
+    message: string;
+    detail?: string;
+    retryAfterSeconds?: number;
+  };
+}

@@ -1,0 +1,130 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { getRuntimeConfig } from "./config";
+import { getMockSnapshot } from "./mock";
+import type { TraderRankEntry } from "./types";
+
+const NOW_MS = Date.UTC(2026, 11, 25, 4, 0, 0);
+const NOW_SEC = Math.floor(NOW_MS / 1000);
+
+function expectSorted(entries: TraderRankEntry[], metric: (entry: TraderRankEntry) => number) {
+  for (let i = 0; i < entries.length; i += 1) {
+    expect(entries[i]?.rank).toBe(i + 1);
+    if (i > 0) {
+      const previous = entries[i - 1];
+      const current = entries[i];
+      expect(metric(previous as TraderRankEntry)).toBeGreaterThanOrEqual(
+        metric(current as TraderRankEntry),
+      );
+    }
+  }
+}
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
+describe("getMockSnapshot", () => {
+  it("is deterministic for a fixed clock", () => {
+    const first = getMockSnapshot(NOW_MS);
+    const second = getMockSnapshot(NOW_MS);
+    expect(second).toEqual(first);
+    expect(first.meta.mock).toBe(true);
+    expect(first.meta.generatedAt).toBe(new Date(NOW_MS).toISOString());
+    expect(first.meta.sources).toEqual({
+      overview: "mock",
+      solana: "mock",
+      leaderboard: "mock",
+    });
+    expect(first.meta.warnings[0]).toContain("演示数据");
+  });
+
+  it("exposes current prices only (no chart payload)", () => {
+    const snapshot = getMockSnapshot(NOW_MS);
+    expect(snapshot.token.priceUsd).toBe(0.0017626);
+    expect(snapshot.token.priceSol).toBeCloseTo(0.0017626 / 61.25, 12);
+    expect(snapshot.solana).toEqual({ priceUsd: 61.25, source: "mock" });
+    expect("chart" in snapshot).toBe(false);
+  });
+
+  it("builds three top-10 boards with different leaders", () => {
+    const snapshot = getMockSnapshot(NOW_MS);
+    const board = snapshot.leaderboard;
+    expect(board).not.toBeNull();
+    if (!board) return;
+
+    expect(board.source).toBe("mock");
+    expect(board.limit).toBe(10);
+    expect(board.windowLabel).toBe("近 24 小时");
+    expect(board.truncated).toBe(false);
+    expect(board.walletCount).toBeGreaterThanOrEqual(30);
+    expect(board.tradeCount).toBeGreaterThan(board.walletCount);
+    expect(board.totalVolumeUsd).toBeGreaterThan(2000);
+    expect(board.totalBuyVolumeUsd + board.totalSellVolumeUsd).toBeCloseTo(
+      board.totalVolumeUsd,
+      6,
+    );
+
+    expect(board.byVolume).toHaveLength(10);
+    expect(board.byBuy).toHaveLength(10);
+    expect(board.bySell).toHaveLength(10);
+
+    expectSorted(board.byVolume, (entry) => entry.totalVolumeUsd);
+    expectSorted(board.byBuy, (entry) => entry.buyVolumeUsd);
+    expectSorted(board.bySell, (entry) => entry.sellVolumeUsd);
+
+    // The buy board only lists buyers and the sell board only lists sellers.
+    expect(board.byBuy.every((entry) => entry.buyVolumeUsd > 0)).toBe(true);
+    expect(board.bySell.every((entry) => entry.sellVolumeUsd > 0)).toBe(true);
+
+    // Distinct leaders make the three boards visibly different.
+    expect(board.byBuy[0]?.buyVolumeUsd).toBeCloseTo(1021.81, 6);
+    expect(board.byBuy[0]?.address).toBe(board.byVolume[0]?.address);
+    expect(board.bySell[0]?.address).not.toBe(board.byBuy[0]?.address);
+    expect(board.bySell[0]?.sellVolumeUsd).toBeCloseTo(318.4, 6);
+
+    // Coverage stays inside the 24h window before "now".
+    expect(board.coverageFrom).not.toBeNull();
+    expect(board.coverageTo).not.toBeNull();
+    const from = Date.parse(board.coverageFrom ?? "");
+    const to = Date.parse(board.coverageTo ?? "");
+    expect(from).toBeGreaterThanOrEqual((NOW_SEC - 86_400) * 1000);
+    expect(to).toBeLessThanOrEqual(NOW_SEC * 1000);
+    expect(to).toBeGreaterThan(from);
+  });
+
+  it("keeps token stats consistent with the leaderboard", () => {
+    const snapshot = getMockSnapshot(NOW_MS);
+    const board = snapshot.leaderboard;
+    expect(board).not.toBeNull();
+    if (!board) return;
+
+    expect(snapshot.token.volume24hUsd).toBeCloseTo(board.totalVolumeUsd, 2);
+    const totalTrades = (snapshot.token.txns24h?.buys ?? 0) + (snapshot.token.txns24h?.sells ?? 0);
+    expect(totalTrades).toBe(board.tradeCount);
+    expect(snapshot.token.txns24h?.uniqueTraders).toBe(board.walletCount);
+    expect(snapshot.token.primaryPool.address).toBe(getRuntimeConfig().pool);
+    expect(snapshot.token.mint).toBe(getRuntimeConfig().mint);
+  });
+});
+
+describe("getRuntimeConfig", () => {
+  it("enables mock mode only outside production", () => {
+    vi.stubEnv("MARKET_DATA_MODE", "mock");
+    vi.stubEnv("NODE_ENV", "development");
+    expect(getRuntimeConfig().mock).toBe(true);
+
+    vi.stubEnv("NODE_ENV", "production");
+    expect(getRuntimeConfig().mock).toBe(false);
+  });
+
+  it("prefers environment overrides and trims values", () => {
+    vi.stubEnv("MARKET_DATA_MODE", "");
+    vi.stubEnv("V2EX_MINT", "  CustomMint  ");
+    vi.stubEnv("V2EX_POOL_ADDRESS", "  CustomPool  ");
+    expect(getRuntimeConfig()).toEqual({
+      mint: "CustomMint",
+      pool: "CustomPool",
+      mock: false,
+    });
+  });
+});

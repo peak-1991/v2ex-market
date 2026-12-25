@@ -1,0 +1,244 @@
+import type { D1DatabaseLike } from "./d1";
+
+export type MemberStatus = "pending" | "bound" | "unbound" | "failed";
+
+export interface MemberCandidate {
+  username: string;
+  status: MemberStatus;
+  walletAddress: string | null;
+  attempts: number;
+}
+
+export interface QueueMemberInput {
+  username: string;
+  priority: number;
+  source: string;
+  discoveredFrom: string;
+}
+
+export interface BoundWalletInput {
+  walletAddress: string;
+  username: string;
+  nowIso: string;
+}
+
+interface BoundWalletRow {
+  wallet_address: string;
+  username: string;
+}
+
+interface MemberRow {
+  username: string;
+  status: MemberStatus;
+  wallet_address: string | null;
+  attempts: number;
+}
+
+interface StateRow {
+  value: string;
+}
+
+interface CountRow {
+  total: number;
+}
+
+// ---------------------------------------------------------------------------
+// Bound wallet mapping
+// ---------------------------------------------------------------------------
+
+/** Load the full wallet -> V2EX username map (the table stays small). */
+export async function loadBoundWalletMap(db: D1DatabaseLike): Promise<Map<string, string>> {
+  const { results } = await db
+    .prepare("SELECT wallet_address, username FROM v2ex_bound_wallets")
+    .all<BoundWalletRow>();
+  const map = new Map<string, string>();
+  for (const row of results ?? []) {
+    if (row.wallet_address && row.username) map.set(row.wallet_address, row.username);
+  }
+  return map;
+}
+
+export async function upsertBoundWallet(db: D1DatabaseLike, input: BoundWalletInput): Promise<void> {
+  await db
+    .prepare(
+      `INSERT INTO v2ex_bound_wallets
+         (wallet_address, username, source, first_seen_at, verified_at, updated_at)
+       VALUES (?1, ?2, 'member-page', ?3, ?3, ?3)
+       ON CONFLICT(wallet_address) DO UPDATE SET
+         username = excluded.username,
+         source = excluded.source,
+         verified_at = excluded.verified_at,
+         updated_at = excluded.updated_at`,
+    )
+    .bind(input.walletAddress, input.username, input.nowIso)
+    .run();
+}
+
+/** Remove a stale mapping once a member's wallet changes or is unbound. */
+export async function deleteBoundWallet(
+  db: D1DatabaseLike,
+  walletAddress: string,
+  keepUsername?: string,
+): Promise<void> {
+  if (keepUsername !== undefined) {
+    await db
+      .prepare("DELETE FROM v2ex_bound_wallets WHERE wallet_address = ?1 AND username <> ?2")
+      .bind(walletAddress, keepUsername)
+      .run();
+    return;
+  }
+  await db
+    .prepare("DELETE FROM v2ex_bound_wallets WHERE wallet_address = ?1")
+    .bind(walletAddress)
+    .run();
+}
+
+// ---------------------------------------------------------------------------
+// Crawl queue
+// ---------------------------------------------------------------------------
+
+/** Queue usernames for a slow member-page check. Existing rows are kept as-is. */
+export async function queueMembers(
+  db: D1DatabaseLike,
+  members: QueueMemberInput[],
+  nowIso: string,
+): Promise<number> {
+  let queued = 0;
+  for (const member of members) {
+    const result = await db
+      .prepare(
+        `INSERT OR IGNORE INTO v2ex_wallet_crawl_members
+           (username, status, priority, source, discovered_from, attempts, created_at, updated_at)
+         VALUES (?1, 'pending', ?2, ?3, ?4, 0, ?5, ?5)`,
+      )
+      .bind(member.username, member.priority, member.source, member.discoveredFrom, nowIso)
+      .run();
+    queued += result.meta?.changes ?? 0;
+  }
+  return queued;
+}
+
+export async function countPendingMembers(db: D1DatabaseLike): Promise<number> {
+  const row = await db
+    .prepare("SELECT COUNT(*) AS total FROM v2ex_wallet_crawl_members WHERE status = 'pending'")
+    .first<CountRow>();
+  return Number(row?.total ?? 0);
+}
+
+/** Pick the next batch: Solana-node users first, then oldest discovered. */
+export async function pickMembersToCheck(
+  db: D1DatabaseLike,
+  limit: number,
+): Promise<MemberCandidate[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT username, status, wallet_address, attempts
+       FROM v2ex_wallet_crawl_members
+       WHERE status = 'pending'
+       ORDER BY priority DESC, created_at ASC, username ASC
+       LIMIT ?1`,
+    )
+    .bind(limit)
+    .all<MemberRow>();
+  return (results ?? []).map((row) => ({
+    username: row.username,
+    status: row.status,
+    walletAddress: row.wallet_address ?? null,
+    attempts: Number(row.attempts ?? 0),
+  }));
+}
+
+export interface MemberCheckUpdate {
+  username: string;
+  status: MemberStatus;
+  walletAddress: string | null;
+  lastError: string | null;
+  attemptsIncrement: number;
+  nowIso: string;
+}
+
+export async function markMemberChecked(
+  db: D1DatabaseLike,
+  update: MemberCheckUpdate,
+): Promise<void> {
+  await db
+    .prepare(
+      `UPDATE v2ex_wallet_crawl_members
+       SET status = ?1,
+           wallet_address = ?2,
+           last_error = ?3,
+           attempts = attempts + ?4,
+           checked_at = ?5,
+           updated_at = ?5
+       WHERE username = ?6`,
+    )
+    .bind(
+      update.status,
+      update.walletAddress,
+      update.lastError,
+      update.attemptsIncrement,
+      update.nowIso,
+      update.username,
+    )
+    .run();
+}
+
+// ---------------------------------------------------------------------------
+// Throttle state
+// ---------------------------------------------------------------------------
+
+export async function getState(db: D1DatabaseLike, key: string): Promise<string | null> {
+  const row = await db
+    .prepare("SELECT value FROM v2ex_crawl_state WHERE key = ?1")
+    .bind(key)
+    .first<StateRow>();
+  return row?.value ?? null;
+}
+
+export async function setState(
+  db: D1DatabaseLike,
+  key: string,
+  value: string,
+  nowIso: string,
+): Promise<void> {
+  await db
+    .prepare(
+      `INSERT INTO v2ex_crawl_state (key, value, updated_at)
+       VALUES (?1, ?2, ?3)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+    )
+    .bind(key, value, nowIso)
+    .run();
+}
+
+/**
+ * Atomically claim the current crawl slot. Succeeds only when the stored
+ * `last_run_at` is older than `intervalMs`, so concurrent requests cannot
+ * start two batches at once.
+ */
+export async function claimCrawlSlot(
+  db: D1DatabaseLike,
+  nowMs: number,
+  intervalMs: number,
+  nowIso: string,
+): Promise<boolean> {
+  const threshold = String(nowMs - intervalMs);
+  const updated = await db
+    .prepare(
+      `UPDATE v2ex_crawl_state
+       SET value = ?1, updated_at = ?2
+       WHERE key = 'last_run_at' AND CAST(value AS INTEGER) <= ?3`,
+    )
+    .bind(String(nowMs), nowIso, threshold)
+    .run();
+  if ((updated.meta?.changes ?? 0) > 0) return true;
+
+  const inserted = await db
+    .prepare(
+      `INSERT OR IGNORE INTO v2ex_crawl_state (key, value, updated_at)
+       VALUES ('last_run_at', ?1, ?2)`,
+    )
+    .bind(String(nowMs), nowIso)
+    .run();
+  return (inserted.meta?.changes ?? 0) > 0;
+}
