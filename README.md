@@ -83,7 +83,7 @@ npm run dev:mock
 | `V2EX_RECHECK_UNBOUND_DAYS` | `7` | 已检查为未绑定的用户多少天后重新入队复查，以发现后来新增的绑定（1–365，`0` 关闭） |
 | `V2EX_RECHECK_BOUND_DAYS` | `14` | 已绑定用户多少天后重新入队复查，以发现换绑或解绑（1–365，`0` 关闭） |
 | `V2EX_API_BASE` / `V2EX_MEMBER_BASE` | `https://edge.v2ex.com/api/v2` / `https://edge.v2ex.com` | 可选：覆盖 V2EX API 2.0 与成员主页地址（一般无需修改） |
-| `SOLANA_RPC_URLS` | `https://solana-rpc.publicnode.com,https://api.mainnet-beta.solana.com` | 可选：龙虎榜后台链上同步使用的 Solana JSON-RPC 节点，逗号分隔，按顺序故障转移；可替换为自己的免费节点（如 Helius 免费 Key） |
+| `SOLANA_RPC_URLS` | `https://api.zan.top/solana-mainnet,https://solana-rpc.publicnode.com,https://api.mainnet-beta.solana.com` | 可选：龙虎榜后台链上同步使用的 Solana JSON-RPC 节点，逗号分隔，按顺序故障转移；可替换为自己的免费节点（如 Helius 免费 Key） |
 | `SOLANA_RPC_BATCH_SIZE` | `25` | 可选：每次后台链上同步最多拉取多少笔交易详情（1–40）；同步由 Workers Cron 每 5 分钟触发一轮，首次部署回填近 24 小时成交会分摊到多轮 |
 
 > 本地运行 `npm run dev` 时，`next.config.ts` 通过 `initOpenNextCloudflareForDev()` 把 `wrangler.jsonc` 里的 D1 绑定 `DB` 接入 `next dev`（数据保存在 `.wrangler/state/v3`，与 `wrangler d1 ... --local` 共用）。首次使用先执行 `npx wrangler d1 migrations apply DB --local`（含 `0003_market_pool_trade_scans.sql` 成交缓存、`0004_market_leaderboard_snapshots.sql` 每日快照、`0005_market_leaderboard_daily_stats.sql` 每日钱包聚合）；未应用时龙虎榜返回不可用提示（`leaderboard: null`），价格不受影响。`MARKET_DATA_MODE=mock` 时不会触发任何 V2EX 爬取或链上同步；Cron Trigger 仅部署到 Cloudflare Workers 后运行，本地 `next dev` 不会自动触发定时任务。
@@ -413,9 +413,9 @@ npm test
 
 ## 已知限制
 
-- 免费公共 API 有速率限制与策略变动风险；GeckoTerminal `/trades` 实测连续请求约 5 次后即返回 429，因此龙虎榜改为 **Workers Cron 低频 Solana RPC 同步 + D1 按天累计 + 每日 08:00 快照**，GeckoTerminal 仅用于价格概览兜底；请保留服务端缓存，不要绕过 `/api/market` 直接让浏览器请求上游。公共 RPC（publicnode / mainnet-beta）也可能限流或短暂不可用，此时后台同步自动故障转移、节点冷却并在下一轮 cron 重试，已保存的 D1 快照不受影响。
+- 免费公共 API 有速率限制与策略变动风险；GeckoTerminal `/trades` 实测连续请求约 5 次后即返回 429，因此龙虎榜改为 **Workers Cron 低频 Solana RPC 同步 + D1 按天累计 + 每日 08:00 快照**，GeckoTerminal 仅用于价格概览兜底；请保留服务端缓存，不要绕过 `/api/market` 直接让浏览器请求上游。公共 RPC（`zan.top` / publicnode / mainnet-beta）也可能限流或短暂不可用，此时后台同步自动故障转移、节点冷却并在下一轮 cron 重试，已保存的 D1 快照不受影响。生产实测 Cloudflare Workers 出口请求 `publicnode` 的 `getSignaturesForAddress` 会返回 429、`api.mainnet-beta.solana.com` 会返回 403（IP/provider blocked），因此默认顺序把可从 Workers 访问的 `api.zan.top/solana-mainnet` 放在最前，其余两个仍作备用。
 - 龙虎榜是每日 08:00 的快照，不含当日 08:00 之后的成交；链上同步由 Workers Cron 每 5 分钟自动执行（不依赖访问），每轮最多读取主池最近 1000 条签名、最多回填 25 笔新交易（约 7,200 笔/天）。若主池 24 小时新增成交长期超过这个速度，回填会滞后，超出 24 小时签名窗口的成交无法补抓，可能产生缺口；页面 `coverageFrom` / `complete` 会反映已覆盖的历史范围。Cron 某轮失败只记录日志，5 分钟后自动重试。
-- 三个区间都依赖 D1 中累积的链上成交，无法从免费公共 RPC 回填全部历史（publicnode 仅返回约 1 天签名，mainnet-beta 全量回填需要数万次 `getTransaction`，会触发限流）。因此历史从部署该功能起开始累积：24 小时榜需累积满 1 天、近 7 天榜需 7 天、近 1 个月榜需 30 天后 `complete: true`；在此之前页面会提示「数据尚不完整」。所有区间仅在 D1 可用时提供。超出 30 天的原始成交与日聚合会由 cron 清理（保留 31 天），迁移 `0005` 会删除旧的 180d/365d 快照和过时数据。
+- 三个区间都依赖 D1 中累积的链上成交，无法从免费公共 RPC 回填全部历史（publicnode 仅返回约 1 天签名，mainnet-beta 虽可翻到更早但需要数千至数万次 `getTransaction`，会触发限流；zan.top 也受公共额度限制）。因此历史从部署该功能起开始累积：24 小时榜需累积满 1 天、近 7 天榜需 7 天、近 1 个月榜需 30 天后 `complete: true`；在此之前页面会提示「数据尚不完整」。所有区间仅在 D1 可用时提供。超出 30 天的原始成交与日聚合会由 cron 清理（保留 31 天），迁移 `0005` 会删除旧的 180d/365d 快照和过时数据。
 - 快照由 Workers Cron 每 5 分钟检查一次并在跨过北京时间 08:00 后自动结算（同时访客在 08:00 后的首个请求也会触发惰性结算），无人访问也会按时落库；当天后续访问直接读取已保存的快照。快照以 SOL 计价保存，USD 金额随当前 SOL 价格变化，但钱包排名固定在结算时刻。
 - Cron 每 5 分钟一轮，08:00 边界前最后几分钟尚未同步入库的成交不会计入当日已固定的快照（仍保留在 D1，参与之后日期的 7 天 / 30 天窗口）；边界刚过时结算的 24 小时快照对应前一个完整 UTC 日。
 - 链上 USD 成交额按「池子 WSOL 变动量 × 当前 SOL/USD」折算，是对绝对金额的近似（同一系数不改变排序）；买入 / 卖出方向按主池 V2EX 与 WSOL 金库余额变化判定，手续费提取、流动性存取等非成交交易会被跳过。

@@ -168,12 +168,13 @@
 | SQD Portal（`portal.sqd.dev`，免费无 Key） | `POST /datasets/solana-mainnet/stream` 可用，`instructions` 支持 `programId`、`mentionsAccount`、`transaction`、`transactionTokenBalances`；但返回约 868 个区块的小分片，并间歇出现 529，覆盖 24h 需约 250 次请求 | 放弃：请求数过多，Worker 请求路径不现实 |
 | Solana Tracker / Mobula / Pump.fun / GMGN | 需 Key / 403 / TLS 握手被阻断 / Cloudflare 拦截 | 放弃 |
 | drpc / Ankr / OnFinality / Helius | 需注册 Key 或付费方案；leorpc 对 `getTransaction` / `getSignaturesForAddress` 返回内部错误 | 放弃（可自备免费 Key 通过 `SOLANA_RPC_URLS` 替换） |
-| `api.mainnet-beta.solana.com` | 官方公共节点，限流较紧（实测连续约 10–20 次即 429） | 作为第二故障转移节点 |
-| `solana-rpc.publicnode.com` | 免费无 Key，`getSignaturesForAddress` / `getTransaction` 稳定，实测 53 笔交易无失败 | **选为主节点** |
+| `api.mainnet-beta.solana.com` | 官方公共节点，限流较紧（实测连续约 10–20 次即 429）；**2026-12-25 晚生产验证：Cloudflare Workers 出口返回 HTTP 403 `Your IP or provider is blocked from this endpoint`**（本地/经代理仍可用） | 保留为第三备用节点（本地或非 Workers 出口可用） |
+| `solana-rpc.publicnode.com` | 免费无 Key，`getSignaturesForAddress` / `getTransaction` 稳定，实测 53 笔交易无失败；**2026-12-25 晚生产验证：Workers 出口 `getHealth` 200，但 `getSignaturesForAddress` 返回 429 `Rate limit exceeded`**（本地/经代理正常） | 保留为第二备用节点 |
+| `api.zan.top/solana-mainnet` | ZAN 公共 Solana 节点，无 Key；**2026-12-25 晚从 Cloudflare Workers 出口实测 `getSignaturesForAddress`、`getTransaction`（`encoding: json`、`maxSupportedTransactionVersion: 1`）均 200**，延迟约 0.2–1.4 秒 | **选为 Workers 生产主节点**（公共额度有限，失败时继续故障转移） |
 
 ### 8.3 最终方案：Solana RPC 直连 + D1 增量缓存
 
-- **默认节点**：`https://solana-rpc.publicnode.com`（主）→ `https://api.mainnet-beta.solana.com`（备），可用 `SOLANA_RPC_URLS` 覆盖，按顺序故障转移；单次 RPC 超时 10 秒。
+- **默认节点**：`https://api.zan.top/solana-mainnet`（主，Workers 出口实测可用）→ `https://solana-rpc.publicnode.com`（备）→ `https://api.mainnet-beta.solana.com`（备），可用 `SOLANA_RPC_URLS` 覆盖，按顺序故障转移；单次 RPC 超时 10 秒。
 - **增量同步流程**（`src/lib/market/chain-leaderboard.ts`、`solana-rpc.ts`、`trade-store.ts`）：
   1. `getSignaturesForAddress(pool, { limit: 1000 })` 取主池最近签名，过滤到近 24 小时；与 D1 `market_pool_trade_scans` 已扫描签名比对，只处理新增签名（失败交易与缺失区块时间的签名不落库）。
   2. 对最新至多 `SOLANA_RPC_BATCH_SIZE`（默认 25，上限 40）个新签名调用 `getTransaction(sig, { encoding: "json", maxSupportedTransactionVersion: 1, commitment: "finalized" })`，并发 4。**必须使用 `maxSupportedTransactionVersion: 1`**：链上已出现 v1 交易，传 `0` 会得到 JSON-RPC 错误 `-32015`。
@@ -193,7 +194,7 @@
 - USD 成交额使用**当前** SOL/USD 折算（同一系数不影响排序），与 GeckoTerminal 按成交时价格计算的绝对 USD 值会有小幅差异。
 - 首次部署或 D1 为空时需要多轮刷新回填近 24 小时成交（默认每轮 25 笔，约 3 轮），期间 `meta.warnings` 提示剩余笔数，榜单可能暂不完整。
 - 近 24 小时签名超过 1000 条时截断（`truncated: true`）。
-- 公共 RPC 仍可能限流或短暂不可用：自动切换备用节点、继续使用 D1 已缓存成交，最后回退 GeckoTerminal；也可通过 `SOLANA_RPC_URLS` 配置自己的免费节点（如 Helius 免费 Key）。
+- 公共 RPC 仍可能限流或短暂不可用：自动切换备用节点、继续使用 D1 已缓存成交，最后回退 GeckoTerminal；也可通过 `SOLANA_RPC_URLS` 配置自己的免费节点（如 Helius 免费 Key）。Cloudflare Workers 出口访问 publicnode 的签名列表易被 429、官方 mainnet-beta 直接 403，因此生产主节点为 `api.zan.top/solana-mainnet`（见第 11.2 节）。
 
 ## 9. 追加调研：CoinGecko / DexScreener 替代方案（2026-12-25 晚）
 
@@ -249,8 +250,9 @@
 | --- | --- | --- | --- |
 | Jupiter Tokens v2（`lite-api.jup.ag`） | 无 Key；实测约 **5 次 / 10 秒 / IP**（`api.jup.ag` 无 Key 文档写 0.5 RPS） | `x-ratelimit-remaining`（实测 4）、`x-ratelimit-reset` | 应用只用它取 $V2EX 概览与 SOL 行情，45 秒缓存 → 每 isolate ≤2 次 / 45 秒 |
 | GeckoTerminal / CoinGecko API v2 | CoinGecko 文档：Demo 套餐 **100 calls/min**，无 Key 为共享 IP 限流；GeckoTerminal 实测约 **5 次快速请求后 429**，无 `x-ratelimit-*` 响应头 | 无 | 仅作兜底；429 后必须冷却，否则每轮轮询都是 429 |
-| Solana `api.mainnet-beta.solana.com` | 官方文档明示为共享公共节点、限流且不适合生产；实测响应头 `x-ratelimit-rps-limit=250`、`x-ratelimit-method-limit=150`、`x-ratelimit-conn-limit=40`、`tier=free`；短时间连续请求约 10–20 次即 429 | `x-ratelimit-rps-*`、`x-ratelimit-method-*`、`x-ratelimit-conn-*` | 第二故障转移节点 |
-| `solana-rpc.publicnode.com` | 免费、由节点方按 IP / 负载限流；无固定额度与 `x-ratelimit-*` 响应头；Allnodes 付费 Token 可提高额度并开放归档 | 无 | 主节点；由 Workers Cron 每 5 分钟同步一轮，每轮最多 1 次签名列表 + 25 笔新交易 |
+| Solana `api.mainnet-beta.solana.com` | 官方文档明示为共享公共节点、限流且不适合生产；实测响应头 `x-ratelimit-rps-limit=250`、`x-ratelimit-method-limit=150`、`x-ratelimit-conn-limit=40`、`tier=free`；短时间连续请求约 10–20 次即 429；Cloudflare Workers 出口直接返回 **403 `Your IP or provider is blocked`** | `x-ratelimit-rps-*`、`x-ratelimit-method-*`、`x-ratelimit-conn-*` | 第三备用节点 |
+| `solana-rpc.publicnode.com` | 免费、由节点方按 IP / 负载限流；无固定额度与 `x-ratelimit-*` 响应头；Allnodes 付费 Token 可提高额度并开放归档；Workers 出口 `getHealth` 200 但 `getSignaturesForAddress` 常返回 **429 `Rate limit exceeded`** | 无 | 第二备用节点 |
+| `api.zan.top/solana-mainnet` | ZAN 公共 Solana 节点，无 Key；Workers 出口实测签名列表与 `getTransaction` 均 200，延迟约 0.2–1.4 秒；公共额度仍有限，超限行为未在官方文档明确承诺 | 无 | **生产主节点**；由 Workers Cron 每 5 分钟同步一轮，每轮最多 1 次签名列表 + 25 笔新交易 |
 | CoinPaprika | 免费 **20,000 次 / 月**；全局 **10 req/s / IP**；超限返回 429 / 402 | `ratelimit-limit`（实测 20000）、`ratelimit-remaining`、`ratelimit-reset` | 仅 Jupiter 失败时取 SOL 24h 统计，5 分钟缓存 |
 | Kraken Spot REST | 调用计数器：Starter 上限 15，每秒衰减 0.33，每调用 +1（ledger/trades +2）；超限 `EAPI:Rate limit exceeded` | 无标准限流头 | SOL 现价第一兜底 |
 | Coinbase Exchange REST | 公共端点 **10 req/s / IP**，允许突发到 15；超限 429 `Too Many Requests` | 无标准限流头 | SOL 现价第二兜底 |
@@ -298,6 +300,7 @@
   - **Workers Cron（主）**：`src/worker.ts` 自定义入口包装 OpenNext 生成的 `.open-next/worker.js`，转发 `fetch` 并导出 `scheduled`；`wrangler.jsonc` 配置 `triggers.crons: ["*/5 * * * *"]`。每轮 `runScheduledMarketJob` 依次执行：① 限量链上同步（`runScheduledChainSync` → `syncPoolTrades`，1 次签名列表 + ≤25 笔新交易，新增成交只重建受影响 UTC 日，并清理过时数据）；② `ensureDailySnapshots` 检查并结算当前 08:00 边界快照；③ 运行一批 V2EX 慢速爬取（受 D1 `last_run_at` 3 分钟占位约束）。任一步失败只记日志，下一轮重试。
   - **请求惰性兜底**：`ensureDailySnapshots` 仍可由 08:00 后的首个请求触发（例如 cron 延迟时），但只读 `market_leaderboard_daily_stats` 的日聚合求和，不读原始成交、不调用 RPC；当天其余请求直接读快照（isolate 内存缓存 5 分钟，`cached()` 并发去重）。
 - **历史是否完整**：`loadScanHistoryStart` 取该主池 D1 中最早一条记录（任意类型、`block_time > 0`）；`complete = historyFromSec <= windowStart`。刚部署 / 历史仍在累积时为 `false`，`meta.warnings` 提示「…龙虎榜的链上成交历史仍在累积（已覆盖 … 起），数据尚不完整。」。
+- **RPC 节点顺序（2026-12-25 生产验证）**：Cloudflare Workers 出口请求 `solana-rpc.publicnode.com` 的 `getSignaturesForAddress` 返回 429、`api.mainnet-beta.solana.com` 返回 403 `Your IP or provider is blocked`，导致生产 Cron 链上同步失败；用临时 Worker 从 Cloudflare 出口实测 `api.zan.top/solana-mainnet` 的 `getSignaturesForAddress` / `getTransaction` 均正常，因此默认列表改为 **`api.zan.top`（主）→ `publicnode`（备）→ `mainnet-beta`（备）**；临时探测 Worker 验证后已删除。
 - **接口**：`GET /api/market?range=7d`（`24h` / `30d`，缺省或未知值按 `24h`，`180d`/`365d` 视为未知值）；响应带 `meta.leaderboardRange`，`leaderboard` 带 `windowKey`、`asOf`、`daily`、`complete`。SSR 首页默认 `24h`。
 - **降级**：所有区间都依赖 D1：未绑定 D1 / D1 读取失败 / 缺 SOL 价格 → `leaderboard: null` + warning；无捕获成交 → 空榜单 + warning；链上同步失败不影响已保存快照和 cron 中的快照结算（使用已有日聚合）。
 - **前端**：龙虎榜卡片提供 `24 小时 / 7 天 / 1 个月` 三个区间标签（移动端 3 列等宽网格，无滚动条）；切换时 SWR 带旧数据等待新快照并显示「正在统计…」；展示「每日 08:00 统计」徽标、`本次截至 …（北京时间）`、覆盖时段与历史不完整提示；页脚 / 统计口径文案同步为三个区间。
@@ -314,6 +317,6 @@
   - `leaderboard.test.ts` 等既有聚合 / 解析 / 缓存 / 爬取器用例保持通过。
 - 限制：
   - 历史从部署 / 首次同步起累积——24 小时榜需 1 天、7 天榜需 7 天、1 个月榜需 30 天后 `complete: true`；
-  - Cron 每 5 分钟一轮、每轮最多 25 笔新交易（约 7,200 笔/天）；若主池 24 小时新增成交长期超过这个速度，回填会滞后，超过 24 小时签名窗口的成交无法补抓；Cron 某轮失败 5 分钟后自动重试；
+  - Cron 每 5 分钟一轮、每轮最多 25 笔新交易（约 7,200 笔/天）；若主池 24 小时新增成交长期超过这个速度，回填会滞后，超过 24 小时签名窗口的成交无法补抓；Cron 某轮失败 5 分钟后自动重试；生产主节点 `api.zan.top` 也是免费公共端点，若未来限流可通过 `SOLANA_RPC_URLS` 配置自己的免费节点（如 Helius）；
   - 08:00 边界前最后几分钟尚未同步入库的成交不会计入当日已固定的快照（仍保留在 D1，参与之后日期的 7 天 / 30 天窗口）；边界刚过时结算的 24 小时快照对应前一个完整 UTC 日；
   - 快照以 SOL 计价保存，USD 金额随当前 SOL 价格变化，但钱包排名固定在结算时刻。

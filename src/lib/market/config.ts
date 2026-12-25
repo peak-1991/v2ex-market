@@ -92,8 +92,18 @@ export const TRADE_RETENTION_SECONDS = 31 * 24 * 60 * 60;
 /**
  * Free public Solana JSON-RPC endpoints used for the primary leaderboard
  * source (direct on-chain sync). Requests fail over in order.
+ *
+ * Order is based on production probes from Cloudflare Workers egress:
+ * - api.zan.top answers `getSignaturesForAddress` / `getTransaction` from
+ *   Workers;
+ * - publicnode often returns 429 for `getSignaturesForAddress` on shared
+ *   Workers egress IPs (it still works from some IPs / locally);
+ * - api.mainnet-beta.solana.com answers 403 "Your IP or provider is blocked"
+ *   from Workers egress (it still works locally).
+ * Keep the latter two as fallbacks for local runs and less-throttled IPs.
  */
 export const DEFAULT_SOLANA_RPC_URLS = [
+  "https://api.zan.top/solana-mainnet",
   "https://solana-rpc.publicnode.com",
   "https://api.mainnet-beta.solana.com",
 ];

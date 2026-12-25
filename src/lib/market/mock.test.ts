@@ -152,6 +152,7 @@ describe("getRuntimeConfig", () => {
       pool: "CustomPool",
       mock: false,
       rpcUrls: [
+        "https://api.zan.top/solana-mainnet",
         "https://solana-rpc.publicnode.com",
         "https://api.mainnet-beta.solana.com",
       ],
@@ -171,6 +172,7 @@ describe("getRuntimeConfig", () => {
     vi.stubEnv("SOLANA_RPC_BATCH_SIZE", "0");
     const fallback = getRuntimeConfig();
     expect(fallback.rpcUrls).toEqual([
+      "https://api.zan.top/solana-mainnet",
       "https://solana-rpc.publicnode.com",
       "https://api.mainnet-beta.solana.com",
     ]);
