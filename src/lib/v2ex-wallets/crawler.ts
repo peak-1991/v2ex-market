@@ -125,12 +125,24 @@ function trimTrailingSlash(value: string): string {
   return value.replace(/\/+$/, "");
 }
 
+/**
+ * V2EX docs show the token as the full `Authorization: Bearer <token>` value,
+ * so people often paste it with the `Bearer ` prefix included. Strip it here
+ * because `apiHeaders` adds the prefix itself.
+ */
+function normalizeApiToken(raw: string | undefined): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  const token = trimmed.replace(/^bearer(?:\s+|$)/i, "").trim();
+  return token || null;
+}
+
 export function readCrawlConfig(env: CrawlEnv = process.env): CrawlConfig {
-  const token = env.V2EX_API_TOKEN?.trim();
+  const token = normalizeApiToken(env.V2EX_API_TOKEN);
   return {
     apiBase: trimTrailingSlash(env.V2EX_API_BASE?.trim() || DEFAULT_API_BASE),
     memberBase: trimTrailingSlash(env.V2EX_MEMBER_BASE?.trim() || DEFAULT_MEMBER_BASE),
-    apiToken: token ? token : null,
+    apiToken: token,
     intervalMs: readInt(env, "V2EX_CRAWL_INTERVAL_SECONDS", DEFAULT_INTERVAL_SECONDS, 30, 3600) * 1000,
     batchSize: readInt(env, "V2EX_CRAWL_BATCH_SIZE", DEFAULT_BATCH_SIZE, 1, MAX_BATCH_SIZE),
     delayMs: readInt(env, "V2EX_CRAWL_DELAY_MS", DEFAULT_DELAY_MS, 500, 10_000),

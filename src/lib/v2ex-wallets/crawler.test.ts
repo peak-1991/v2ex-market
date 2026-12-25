@@ -912,6 +912,12 @@ describe("readCrawlConfig", () => {
     });
   });
 
+  it("strips a pasted 'Bearer ' prefix from V2EX_API_TOKEN", () => {
+    expect(readCrawlConfig({ V2EX_API_TOKEN: "  Bearer abc-123  " }).apiToken).toBe("abc-123");
+    expect(readCrawlConfig({ V2EX_API_TOKEN: "bearer\tabc-123" }).apiToken).toBe("abc-123");
+    expect(readCrawlConfig({ V2EX_API_TOKEN: "Bearer   " }).apiToken).toBeNull();
+  });
+
   it("clamps unsafe values and trims overrides", () => {
     const cfg = readCrawlConfig({
       V2EX_API_TOKEN: "  tok  ",

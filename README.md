@@ -74,7 +74,7 @@ npm run dev:mock
 | `V2EX_MINT` | `9raUVuzeWUk53co63M4WXLWPWE4Xc6Lpn7RS9dnkpump` | V2EX 合约地址（一般无需修改） |
 | `V2EX_POOL_ADDRESS` | `CtxHhwboVTtRf1kC4Zwfz8Zf8bNW78N2uuR3oZX5VFKb` | 主交易池地址（PumpSwap V2EX/SOL，一般无需修改） |
 | `MARKET_DATA_MODE` | 空 | 设为 `mock` 时返回演示数据；**仅当 `NODE_ENV !== "production"` 时生效**，生产构建会忽略 |
-| `V2EX_API_TOKEN` | 空 | V2EX API 2.0 Personal Access Token：仅用于调用 API 2.0 发现待检查的用户名（600 次/小时/IP）；生产环境用 `npx wrangler secret put V2EX_API_TOKEN`，不要写进仓库 |
+| `V2EX_API_TOKEN` | 空 | V2EX API 2.0 Personal Access Token：仅用于调用 API 2.0 发现待检查的用户名（600 次/小时/IP）；可带或不带 `Bearer ` 前缀（爬取器会自动去掉）；生产环境用 `npx wrangler secret put V2EX_API_TOKEN`，不要写进仓库 |
 | `V2EX_CRAWL_SECRET` | 空 | 手动触发 `POST /api/v2ex-wallets/crawl` 的密钥（`Authorization: Bearer <secret>` 或 `X-Crawl-Secret`）；生产环境用 `wrangler secret put`，未配置时线上禁用该接口 |
 | `V2EX_CRAWL_INTERVAL_SECONDS` | `180` | 两次爬取批次的最小间隔秒数（30–3600） |
 | `V2EX_CRAWL_BATCH_SIZE` | `3` | 每批检查的成员主页数（1–10） |
