@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { GlassButton } from "@/components/liquid-glass";
+import { Button } from "@/components/ui/button";
 import {
   Tooltip,
   TooltipContent,
@@ -35,15 +35,17 @@ export function ThemeToggle() {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <GlassButton
-          size="md"
-          className="w-10 !px-0"
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="icon-button"
           onClick={toggleTheme}
           aria-label={label}
           title={label}
         >
           {theme === "dark" ? <SunIcon /> : <MoonIcon />}
-        </GlassButton>
+        </Button>
       </TooltipTrigger>
       <TooltipContent side="bottom">{label}</TooltipContent>
     </Tooltip>

@@ -137,8 +137,8 @@ describe("misc helpers", () => {
 
   it("maps provider ids to labels", () => {
     expect(providerLabel("geckoterminal")).toBe("GeckoTerminal");
-    expect(providerLabel("dexscreener")).toBe("DexScreener");
-    expect(providerLabel("coingecko")).toBe("CoinGecko");
+    expect(providerLabel("jupiter")).toBe("Jupiter");
+    expect(providerLabel("coinpaprika")).toBe("CoinPaprika");
     expect(providerLabel("mock")).toBe("演示数据");
     expect(providerLabel(null)).toBe("—");
   });

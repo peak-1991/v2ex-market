@@ -2270,11 +2270,10 @@ svg {
 }
 
 /* ==========================================================================
-   Prices + leaderboard (龙虎榜) — Liquid Glass + shadcn UI
+   Prices + leaderboard (龙虎榜) — shadcn/ui
    ========================================================================== */
 
-/* Liquid Glass draws each surface on a canvas that bleeds a little past its
-   host; clip the sideways bleed so it never adds a horizontal scrollbar.
+/* Clip sideways bleed so it never adds a horizontal scrollbar.
    `clip` (not `hidden`) keeps position: sticky working on the topbar. */
 html,
 body {
@@ -2290,15 +2289,6 @@ body {
   container-type: inline-size;
 }
 
-/* GlassCard host for price cards: layout only; the glass paints itself. */
-.price-glass-card {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-width: 0;
-  padding: clamp(14px, 1.6vw, 22px) clamp(16px, 2vw, 28px);
-}
-
 .price-card-body {
   display: flex;
   flex-direction: column;
@@ -2306,13 +2296,17 @@ body {
   min-width: 0;
 }
 
-/* Plain skeleton card shown while the page is loading. */
+/* shadcn Card host for price cards and loading skeleton cards. */
 .price-card {
   display: flex;
   flex-direction: column;
   gap: 8px;
   min-width: 0;
   padding: clamp(14px, 1.6vw, 22px) clamp(16px, 2vw, 28px);
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
 }
 
 .price-card-head {
@@ -2550,6 +2544,45 @@ body {
   min-width: 0;
 }
 
+/* shadcn Tabs styled as the leaderboard segmented control. */
+.board-tabs-list {
+  height: 40px;
+  padding: 4px;
+  gap: 2px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+
+.board-tabs-trigger {
+  flex: 0 0 auto;
+  height: 100%;
+  padding: 0 14px;
+  gap: 6px;
+  border-radius: 8px;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.board-tabs-trigger svg {
+  color: var(--text-tertiary);
+}
+
+.board-tabs-trigger:hover {
+  color: var(--text);
+}
+
+.board-tabs-trigger[data-state="active"] {
+  background: var(--segment-active-bg);
+  color: var(--text);
+  box-shadow: var(--segment-active-shadow);
+}
+
+.board-tabs-trigger[data-state="active"] svg {
+  color: var(--text-secondary);
+}
+
 .board {
   --board-accent: var(--chart-line);
   display: flex;
@@ -2562,7 +2595,7 @@ body {
   background: var(--surface-2);
 }
 
-/* Phone/tablet: one board at a time, switched by GlassTabs. */
+/* Phone/tablet: one board at a time, switched by shadcn Tabs. */
 .board-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -2867,27 +2900,27 @@ body {
    the price moves beside the token identity whenever a card is wide enough —
    regardless of the window size. */
 @container (min-width: 1100px) {
-  .price-glass-card {
+  .price-card {
     flex-direction: row;
     align-items: center;
     justify-content: space-between;
     gap: clamp(14px, 1.4vw, 20px);
   }
 
-  .price-glass-card .price-card-head {
+  .price-card .price-card-head {
     flex: 1;
   }
 
-  .price-glass-card .price-card-body {
+  .price-card .price-card-body {
     align-items: flex-end;
     flex-shrink: 0;
   }
 
-  .price-glass-card .price-card-meta {
+  .price-card .price-card-meta {
     justify-content: flex-end;
   }
 
-  .price-glass-card .price-card-stats {
+  .price-card .price-card-stats {
     justify-content: flex-end;
   }
 }

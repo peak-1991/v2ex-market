@@ -1,4 +1,4 @@
-/** V2EX (V2EX) on Solana — verified against GeckoTerminal, DexScreener and Solscan. */
+/** V2EX (V2EX) on Solana — verified against GeckoTerminal and Solscan. */
 export const DEFAULT_V2EX_MINT = "9raUVuzeWUk53co63M4WXLWPWE4Xc6Lpn7RS9dnkpump";
 
 /** Main V2EX / SOL pool on PumpSwap (highest liquidity). */
@@ -19,8 +19,8 @@ export const CACHE_STALE_MS = 30 * 60_000;
  */
 export const LEADERBOARD_CACHE_TTL_MS = 120_000;
 /**
- * SOL 24h change and market cap move slowly; a 5-minute cache keeps the
- * supplementary CoinGecko call to at most 12 requests/hour per isolate.
+ * Fallback SOL 24h stats move slowly; a 5-minute cache keeps the CoinPaprika
+ * call to at most 12 requests/hour per isolate.
  */
 export const SOL_STATS_CACHE_TTL_MS = 5 * 60_000;
 export const REQUEST_TIMEOUT_MS = 8_000;

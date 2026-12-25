@@ -2,15 +2,10 @@
 
 import { useState, type ReactNode } from "react";
 import useSWR from "swr";
-import {
-  GlassBadge,
-  GlassButton,
-  GlassCard,
-  GlassTabs,
-  type GlassTabOption,
-} from "@/components/liquid-glass";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Tooltip,
   TooltipContent,
@@ -205,11 +200,6 @@ const BOARDS: BoardConfig[] = [
   },
 ];
 
-const BOARD_TABS: GlassTabOption<BoardKey>[] = BOARDS.map((config) => {
-  const Icon = config.icon;
-  return { value: config.key, label: config.tabLabel, icon: <Icon /> };
-});
-
 function Topbar({
   solana,
   updatedAt,
@@ -269,16 +259,18 @@ function Topbar({
 
           <Tooltip>
             <TooltipTrigger asChild>
-              <GlassButton
-                size="md"
-                className="w-10 !px-0"
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="icon-button"
                 onClick={onRefresh}
                 disabled={isValidating}
                 aria-label={refreshLabel}
                 title={isValidating ? "正在刷新…" : "刷新数据"}
               >
                 <RefreshIcon className={isValidating ? "spin" : undefined} />
-              </GlassButton>
+              </Button>
             </TooltipTrigger>
             <TooltipContent side="bottom">
               {isValidating ? "正在刷新…" : "刷新数据"}
@@ -347,17 +339,16 @@ function ErrorState({
       </span>
       <h1>暂时无法获取龙虎榜数据</h1>
       <p>{message}</p>
-      <GlassButton
-        material="tinted"
+      <Button
+        type="button"
+        variant="default"
         size="lg"
-        className="bg-[var(--button-primary-bg)] text-[var(--button-primary-text)]"
         onClick={onRetry}
         disabled={isValidating}
-        icon={<RefreshIcon className={isValidating ? "spin" : undefined} />}
-        iconPosition="start"
       >
+        <RefreshIcon className={isValidating ? "spin" : undefined} />
         {isValidating ? "正在重试…" : "重新加载"}
-      </GlassButton>
+      </Button>
       <p className="error-hint">
         页面会自动重试。数据来自第三方公共 API，短暂限流或网络波动都可能导致加载失败。
       </p>
@@ -383,8 +374,8 @@ function PageFooter({ snapshot }: { snapshot: MarketSnapshot | null }) {
       <p>
         {sources.length > 0
           ? `本次数据来源：${sources.join(" · ")}。`
-          : "数据来源：Solana 公共 RPC（主池链上逐笔成交，GeckoTerminal 兜底）、DexScreener（代币价格、24h 涨跌与市值）、Kraken / Coinbase（SOL 价格）、CoinGecko（SOL 24h 涨跌与市值）。"}
-        龙虎榜统计主池近 24 小时成交并按交易钱包地址聚合；价格与榜单每 30 秒刷新，SOL 24h 涨跌与市值约每 5 分钟更新，时间均为北京时间（UTC+8）。
+          : "数据来源：Solana 公共 RPC（主池链上逐笔成交，GeckoTerminal 兜底）、Jupiter（$V2EX 与 SOL 价格、24h 涨跌与市值）、Kraken / Coinbase（SOL 价格兜底）、CoinPaprika（SOL 24h 指标兜底）。"}
+        龙虎榜统计主池近 24 小时成交并按交易钱包地址聚合；价格、SOL 指标与榜单每 30 秒刷新，时间均为北京时间（UTC+8）。
       </p>
       <p>本页面不提供投资建议，数字资产价格波动较大，请自行研究并注意风险。</p>
     </footer>
@@ -533,17 +524,17 @@ function LeaderboardSection({
             <p>龙虎榜数据暂不可用</p>
             <p className="leaderboard-unavailable-hint">当前价格不受影响，榜单会自动重试。</p>
           </div>
-          <GlassButton
-            material="tinted"
-            size="md"
-            className="ml-auto bg-[var(--surface)] text-[var(--text)]"
+          <Button
+            type="button"
+            variant="outline"
+            size="default"
+            className="ml-auto"
             onClick={onRetry}
             disabled={isValidating}
-            icon={<RefreshIcon className={isValidating ? "spin" : undefined} />}
-            iconPosition="start"
           >
+            <RefreshIcon className={isValidating ? "spin" : undefined} />
             {isValidating ? "正在重试…" : "重试"}
-          </GlassButton>
+          </Button>
         </div>
       </section>
     );
@@ -558,14 +549,18 @@ function LeaderboardSection({
 
   return (
     <section className="card leaderboard-card" aria-labelledby="leaderboard-title">
-      <GlassBadge
-        className={`absolute -top-2.5 -right-2.5 ${
+      <Badge
+        variant="secondary"
+        className={`absolute -top-2.5 -right-2.5 z-10 gap-1.5 px-2.5 text-[11px] font-semibold ${
           mock ? "bg-amber-400 text-neutral-900" : "bg-emerald-600 text-white"
         }`}
-        dotColor={mock ? "#78350f" : "#a7f3d0"}
       >
+        <span
+          className={`size-1.5 rounded-full ${mock ? "bg-amber-950" : "bg-emerald-200"}`}
+          aria-hidden="true"
+        />
         {mock ? "Demo" : "Live"}
-      </GlassBadge>
+      </Badge>
 
       <div className="leaderboard-head">
         <div>
@@ -655,13 +650,27 @@ function LeaderboardSection({
       </div>
 
       <div className="board-toolbar">
-        <GlassTabs<BoardKey>
-          aria-label="切换榜单"
-          size="md"
+        <Tabs
           value={activeBoard}
-          onValueChange={setActiveBoard}
-          options={BOARD_TABS}
-        />
+          onValueChange={(value) => setActiveBoard(value as BoardKey)}
+        >
+          <TabsList aria-label="切换榜单" className="board-tabs-list">
+            {BOARDS.map((config) => {
+              const Icon = config.icon;
+              return (
+                <TabsTrigger
+                  key={config.key}
+                  value={config.key}
+                  aria-controls={`board-${config.key}`}
+                  className="board-tabs-trigger"
+                >
+                  <Icon size={16} />
+                  {config.tabLabel}
+                </TabsTrigger>
+              );
+            })}
+          </TabsList>
+        </Tabs>
       </div>
 
       <div className="board-grid">
@@ -729,7 +738,6 @@ export function MarketDashboard({
         tokenSolscan: `https://solscan.io/token/${encodeURIComponent(token.mint)}`,
         poolSolscan: `https://solscan.io/account/${encodeURIComponent(token.primaryPool.address)}`,
         gecko: `https://www.geckoterminal.com/solana/pools/${encodeURIComponent(token.primaryPool.address)}`,
-        dex: `https://dexscreener.com/solana/${encodeURIComponent(token.primaryPool.address)}`,
       }
     : null;
 
@@ -803,7 +811,7 @@ export function MarketDashboard({
 
               {token ? (
                 <section className="price-strip" aria-label="当前价格">
-                  <GlassCard className="price-glass-card rounded-[22px]">
+                  <Card className="price-card">
                     <div className="price-card-head">
                       <TokenAvatar src={token.imageUrl} symbol={token.symbol} size={40} />
                       <div className="price-card-title">
@@ -834,9 +842,9 @@ export function MarketDashboard({
                         marketCapUsd={token.marketCapUsd ?? token.fdvUsd}
                       />
                     </div>
-                  </GlassCard>
+                  </Card>
 
-                  <GlassCard className="price-glass-card rounded-[22px]">
+                  <Card className="price-card">
                     <div className="price-card-head">
                       <SolanaMark size={40} />
                       <div className="price-card-title">
@@ -881,7 +889,7 @@ export function MarketDashboard({
                         </div>
                       )}
                     </div>
-                  </GlassCard>
+                  </Card>
                 </section>
               ) : null}
 
@@ -970,12 +978,6 @@ export function MarketDashboard({
                       <Button asChild variant="secondary" size="sm">
                         <a href={links.gecko} target="_blank" rel="noopener noreferrer">
                           GeckoTerminal
-                          <ExternalLinkIcon size={13} />
-                        </a>
-                      </Button>
-                      <Button asChild variant="secondary" size="sm">
-                        <a href={links.dex} target="_blank" rel="noopener noreferrer">
-                          DexScreener
                           <ExternalLinkIcon size={13} />
                         </a>
                       </Button>

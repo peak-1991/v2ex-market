@@ -6,8 +6,9 @@ import { ProviderError } from "./http";
 import type { RawTrade } from "./geckoterminal";
 import type { SolanaSpotPrice, TokenOverview } from "./types";
 
-vi.mock("./dexscreener", () => ({
-  fetchDexScreenerOverview: vi.fn(),
+vi.mock("./jupiter", () => ({
+  fetchJupiterOverview: vi.fn(),
+  fetchJupiterSol: vi.fn(),
 }));
 
 vi.mock("./geckoterminal", async (importOriginal) => {
@@ -26,15 +27,19 @@ vi.mock("./solana", async (importOriginal) => {
     ...actual,
     fetchKrakenSol: vi.fn(),
     fetchCoinbaseSol: vi.fn(),
-    fetchCoinGeckoSolStats: vi.fn(),
+    fetchCoinPaprikaSolStats: vi.fn(),
   };
 });
 
 import { loadChainTrades } from "./chain-leaderboard";
-import { fetchDexScreenerOverview } from "./dexscreener";
 import { fetchGtPoolOverview, fetchGtTrades } from "./geckoterminal";
+import { fetchJupiterOverview, fetchJupiterSol } from "./jupiter";
 import { getMarketSnapshot, MarketDataError } from "./service";
-import { fetchCoinbaseSol, fetchCoinGeckoSolStats, fetchKrakenSol } from "./solana";
+import {
+  fetchCoinbaseSol,
+  fetchCoinPaprikaSolStats,
+  fetchKrakenSol,
+} from "./solana";
 
 const MINT = "MintAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 const POOL = "PoolMain1111111111111111111111111111111111";
@@ -93,6 +98,7 @@ function makeOverview(overrides: Partial<TokenOverview> = {}): TokenOverview {
 }
 
 const SOL_STATS = { change24hPct: 2.73, marketCapUsd: 36_934_535_108.73 };
+const JUPITER_SOL = { priceUsd: 61.25, ...SOL_STATS };
 
 function makeSol(overrides: Partial<SolanaSpotPrice> = {}): SolanaSpotPrice {
   return {
@@ -103,21 +109,21 @@ function makeSol(overrides: Partial<SolanaSpotPrice> = {}): SolanaSpotPrice {
 }
 
 function setupHappyPath() {
-  vi.mocked(fetchDexScreenerOverview).mockResolvedValue(makeOverview());
-  vi.mocked(fetchKrakenSol).mockResolvedValue(makeSol());
-  vi.mocked(fetchCoinGeckoSolStats).mockResolvedValue(SOL_STATS);
+  vi.mocked(fetchJupiterOverview).mockResolvedValue(makeOverview());
+  vi.mocked(fetchJupiterSol).mockResolvedValue(JUPITER_SOL);
   vi.mocked(fetchGtTrades).mockResolvedValue(makeTrades());
 }
 
 beforeEach(() => {
   clearMarketCache();
-  vi.mocked(fetchDexScreenerOverview).mockReset();
+  vi.mocked(fetchJupiterOverview).mockReset();
   vi.mocked(fetchGtPoolOverview).mockReset();
   vi.mocked(fetchGtTrades).mockReset();
   vi.mocked(loadChainTrades).mockReset();
+  vi.mocked(fetchJupiterSol).mockReset();
   vi.mocked(fetchKrakenSol).mockReset();
   vi.mocked(fetchCoinbaseSol).mockReset();
-  vi.mocked(fetchCoinGeckoSolStats).mockReset();
+  vi.mocked(fetchCoinPaprikaSolStats).mockReset();
   vi.stubEnv("MARKET_DATA_MODE", "");
   vi.stubEnv("V2EX_MINT", MINT);
   vi.stubEnv("V2EX_POOL_ADDRESS", POOL);
@@ -136,14 +142,17 @@ describe("getMarketSnapshot — live assembly", () => {
     expect(snapshot.meta).toMatchObject({ mock: false, warnings: [] });
     expect(snapshot.meta.generatedAt).toBe(new Date(NOW_MS).toISOString());
     expect(snapshot.meta.sources).toEqual({
-      overview: "dexscreener",
-      solana: "kraken",
-      solanaStats: "coingecko",
+      overview: "jupiter",
+      solana: "jupiter",
+      solanaStats: "jupiter",
       leaderboard: "geckoterminal",
     });
     expect(snapshot.token.priceUsd).toBe(0.0017626);
-    expect(snapshot.solana).toEqual({ priceUsd: 61.25, source: "kraken", ...SOL_STATS });
+    expect(snapshot.solana).toEqual({ priceUsd: 61.25, source: "jupiter", ...SOL_STATS });
     expect(snapshot.token.primaryPool.address).toBe(POOL);
+    expect(fetchKrakenSol).not.toHaveBeenCalled();
+    expect(fetchCoinbaseSol).not.toHaveBeenCalled();
+    expect(fetchCoinPaprikaSolStats).not.toHaveBeenCalled();
 
     const board = snapshot.leaderboard;
     expect(board).not.toBeNull();
@@ -180,7 +189,7 @@ describe("getMarketSnapshot — live assembly", () => {
 
   it("derives priceSol from the SOL price when the overview omits it", async () => {
     setupHappyPath();
-    vi.mocked(fetchDexScreenerOverview).mockResolvedValue(makeOverview({ priceSol: null }));
+    vi.mocked(fetchJupiterOverview).mockResolvedValue(makeOverview({ priceSol: null }));
 
     const snapshot = await getMarketSnapshot({ nowMs: NOW_MS });
     const expected = 0.0017626 / 61.25;
@@ -188,23 +197,56 @@ describe("getMarketSnapshot — live assembly", () => {
     expect(snapshot.token.primaryPool.priceSol).toBeCloseTo(expected, 12);
   });
 
-  it("falls back to Coinbase for SOL when Kraken fails", async () => {
+  it("falls back to Kraken and CoinPaprika when Jupiter SOL fails", async () => {
     setupHappyPath();
+    vi.mocked(fetchJupiterSol).mockRejectedValue(
+      new ProviderError("jupiter", "jupiter 返回 HTTP 429"),
+    );
+    vi.mocked(fetchKrakenSol).mockResolvedValue(makeSol());
+    vi.mocked(fetchCoinPaprikaSolStats).mockResolvedValue({
+      change24hPct: 2.87,
+      marketCapUsd: 37_180_876_401,
+    });
+
+    const snapshot = await getMarketSnapshot({ nowMs: NOW_MS });
+    expect(snapshot.solana).toEqual({
+      priceUsd: 61.25,
+      source: "kraken",
+      change24hPct: 2.87,
+      marketCapUsd: 37_180_876_401,
+    });
+    expect(snapshot.meta.sources.solana).toBe("kraken");
+    expect(snapshot.meta.sources.solanaStats).toBe("coinpaprika");
+    expect(snapshot.meta.warnings.some((w) => w.includes("Jupiter SOL 行情暂不可用"))).toBe(true);
+  });
+
+  it("falls back to Coinbase when Jupiter and Kraken fail", async () => {
+    setupHappyPath();
+    vi.mocked(fetchJupiterSol).mockRejectedValue(
+      new ProviderError("jupiter", "jupiter 返回 HTTP 429"),
+    );
     vi.mocked(fetchKrakenSol).mockRejectedValue(new ProviderError("kraken", "kraken 返回 HTTP 429"));
     vi.mocked(fetchCoinbaseSol).mockResolvedValue(makeSol({ source: "coinbase", priceUsd: 61.3 }));
+    vi.mocked(fetchCoinPaprikaSolStats).mockResolvedValue(SOL_STATS);
 
     const snapshot = await getMarketSnapshot({ nowMs: NOW_MS });
     expect(snapshot.solana).toEqual({ priceUsd: 61.3, source: "coinbase", ...SOL_STATS });
     expect(snapshot.meta.sources.solana).toBe("coinbase");
-    expect(snapshot.meta.sources.solanaStats).toBe("coingecko");
+    expect(snapshot.meta.sources.solanaStats).toBe("coinpaprika");
     expect(snapshot.meta.warnings.some((w) => w.includes("已切换至 Coinbase"))).toBe(true);
   });
 
-  it("still returns token price and leaderboard when both SOL sources fail", async () => {
+  it("still returns token price and leaderboard when all SOL sources fail", async () => {
     setupHappyPath();
+    vi.mocked(fetchJupiterSol).mockRejectedValue(
+      new ProviderError("jupiter", "jupiter 返回 HTTP 429"),
+    );
     vi.mocked(fetchKrakenSol).mockRejectedValue(new ProviderError("kraken", "kraken 返回 HTTP 429"));
     vi.mocked(fetchCoinbaseSol).mockRejectedValue(
       new ProviderError("coinbase", "coinbase 返回 HTTP 503"),
+    );
+    vi.mocked(fetchCoinPaprikaSolStats).mockRejectedValue(
+      new ProviderError("coinpaprika", "coinpaprika 返回 HTTP 503"),
     );
 
     const snapshot = await getMarketSnapshot({ nowMs: NOW_MS });
@@ -218,8 +260,12 @@ describe("getMarketSnapshot — live assembly", () => {
 
   it("keeps the SOL price and warns when SOL stats fail", async () => {
     setupHappyPath();
-    vi.mocked(fetchCoinGeckoSolStats).mockRejectedValue(
-      new ProviderError("coingecko", "coingecko 返回 HTTP 429"),
+    vi.mocked(fetchJupiterSol).mockRejectedValue(
+      new ProviderError("jupiter", "jupiter 返回 HTTP 429"),
+    );
+    vi.mocked(fetchKrakenSol).mockResolvedValue(makeSol());
+    vi.mocked(fetchCoinPaprikaSolStats).mockRejectedValue(
+      new ProviderError("coinpaprika", "coinpaprika 返回 HTTP 503"),
     );
 
     const snapshot = await getMarketSnapshot({ nowMs: NOW_MS });
@@ -230,7 +276,7 @@ describe("getMarketSnapshot — live assembly", () => {
       marketCapUsd: null,
     });
     expect(snapshot.meta.sources).toEqual({
-      overview: "dexscreener",
+      overview: "jupiter",
       solana: "kraken",
       solanaStats: null,
       leaderboard: "geckoterminal",
@@ -288,33 +334,31 @@ describe("getMarketSnapshot — live assembly", () => {
 });
 
 describe("getMarketSnapshot — overview fallbacks", () => {
-  it("uses the GeckoTerminal overview when DexScreener fails", async () => {
+  it("uses the GeckoTerminal overview when Jupiter fails", async () => {
     const gtOverview = makeOverview();
-    vi.mocked(fetchDexScreenerOverview).mockRejectedValue(
-      new ProviderError("dexscreener", "dexscreener 返回 HTTP 429"),
+    vi.mocked(fetchJupiterOverview).mockRejectedValue(
+      new ProviderError("jupiter", "jupiter 返回 HTTP 429"),
     );
     vi.mocked(fetchGtPoolOverview).mockResolvedValue(gtOverview);
-    vi.mocked(fetchKrakenSol).mockResolvedValue(makeSol());
-    vi.mocked(fetchCoinGeckoSolStats).mockResolvedValue(SOL_STATS);
+    vi.mocked(fetchJupiterSol).mockResolvedValue(JUPITER_SOL);
     vi.mocked(fetchGtTrades).mockResolvedValue(makeTrades());
 
     const snapshot = await getMarketSnapshot({ nowMs: NOW_MS });
     expect(snapshot.meta.sources).toEqual({
       overview: "geckoterminal",
-      solana: "kraken",
-      solanaStats: "coingecko",
+      solana: "jupiter",
+      solanaStats: "jupiter",
       leaderboard: "geckoterminal",
     });
     expect(snapshot.token.priceUsd).toBe(0.0017626);
     expect(snapshot.leaderboard?.walletCount).toBe(3);
-    expect(snapshot.meta.warnings.some((w) => w.includes("DexScreener 暂不可用"))).toBe(true);
+    expect(snapshot.meta.warnings.some((w) => w.includes("Jupiter 暂不可用"))).toBe(true);
   });
 
-  it("throws a MarketDataError when every overview source fails", async () => {
-    vi.mocked(fetchDexScreenerOverview).mockRejectedValue(new ProviderError("dexscreener", "DS down"));
+  it("throws a MarketDataError when Jupiter and GeckoTerminal both fail", async () => {
+    vi.mocked(fetchJupiterOverview).mockRejectedValue(new ProviderError("jupiter", "JUP down"));
     vi.mocked(fetchGtPoolOverview).mockRejectedValue(new ProviderError("geckoterminal", "GT down"));
-    vi.mocked(fetchKrakenSol).mockResolvedValue(makeSol());
-    vi.mocked(fetchCoinGeckoSolStats).mockResolvedValue(SOL_STATS);
+    vi.mocked(fetchJupiterSol).mockResolvedValue(JUPITER_SOL);
     vi.mocked(fetchGtTrades).mockResolvedValue(makeTrades());
 
     let caught: unknown;
@@ -341,19 +385,21 @@ describe("getMarketSnapshot — cache and mock mode", () => {
 
       // Beyond both the 45s price TTL and the 120s leaderboard TTL.
       vi.setSystemTime(NOW_MS + 180_000);
-      vi.mocked(fetchDexScreenerOverview).mockRejectedValue(new Error("DS down"));
-      vi.mocked(fetchKrakenSol).mockRejectedValue(new Error("Kraken down"));
+      vi.mocked(fetchJupiterOverview).mockRejectedValue(new Error("Jupiter down"));
+      vi.mocked(fetchJupiterSol).mockRejectedValue(new Error("Jupiter down"));
       vi.mocked(fetchGtTrades).mockRejectedValue(new Error("GT down"));
 
       const second = await getMarketSnapshot({ nowMs: NOW_MS + 180_000 });
       expect(second.meta.sources).toEqual({
-        overview: "dexscreener",
-        solana: "kraken",
-        solanaStats: "coingecko",
+        overview: "jupiter",
+        solana: "jupiter",
+        solanaStats: "jupiter",
         leaderboard: "geckoterminal",
       });
-      expect(second.meta.warnings).toContain("DexScreener 暂时不可用，代币价格正在使用缓存数据。");
-      expect(second.meta.warnings).toContain("Kraken 暂时不可用，SOL 价格正在使用缓存数据。");
+      expect(second.meta.warnings).toContain("Jupiter 暂时不可用，代币价格正在使用缓存数据。");
+      expect(second.meta.warnings).toContain(
+        "Jupiter 暂时不可用，SOL 价格与 24 小时指标正在使用缓存数据。",
+      );
       expect(second.meta.warnings).toContain(
         "GeckoTerminal 暂时不可用，龙虎榜正在使用缓存数据。",
       );
@@ -361,6 +407,7 @@ describe("getMarketSnapshot — cache and mock mode", () => {
       expect(second.solana?.priceUsd).toBe(61.25);
       expect(second.solana?.marketCapUsd).toBe(SOL_STATS.marketCapUsd);
       expect(second.leaderboard?.byVolume).toHaveLength(3);
+      expect(fetchKrakenSol).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }
@@ -372,47 +419,54 @@ describe("getMarketSnapshot — cache and mock mode", () => {
       vi.setSystemTime(NOW_MS);
       setupHappyPath();
       await getMarketSnapshot({ nowMs: NOW_MS });
-      expect(fetchDexScreenerOverview).toHaveBeenCalledTimes(1);
+      expect(fetchJupiterOverview).toHaveBeenCalledTimes(1);
       expect(fetchGtTrades).toHaveBeenCalledTimes(1);
 
       // 60s later: prices refetch (45s TTL), trades still come from the 120s cache.
       vi.setSystemTime(NOW_MS + 60_000);
       await getMarketSnapshot({ nowMs: NOW_MS + 60_000 });
-      expect(fetchDexScreenerOverview).toHaveBeenCalledTimes(2);
+      expect(fetchJupiterOverview).toHaveBeenCalledTimes(2);
       expect(fetchGtTrades).toHaveBeenCalledTimes(1);
 
       // 130s later: the leaderboard cache expires too.
       vi.setSystemTime(NOW_MS + 130_000);
       await getMarketSnapshot({ nowMs: NOW_MS + 130_000 });
       expect(fetchGtTrades).toHaveBeenCalledTimes(2);
-      expect(fetchCoinGeckoSolStats).toHaveBeenCalledTimes(1);
+      expect(fetchJupiterSol).toHaveBeenCalledTimes(3);
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it("caches the slow-moving SOL stats longer than spot prices", async () => {
+  it("caches fallback SOL stats longer than spot prices when Jupiter fails", async () => {
     vi.useFakeTimers();
     try {
       vi.setSystemTime(NOW_MS);
       setupHappyPath();
+      vi.mocked(fetchJupiterSol).mockRejectedValue(
+        new ProviderError("jupiter", "jupiter 返回 HTTP 429"),
+      );
+      vi.mocked(fetchKrakenSol).mockResolvedValue(makeSol());
+      vi.mocked(fetchCoinPaprikaSolStats).mockResolvedValue(SOL_STATS);
+
       await getMarketSnapshot({ nowMs: NOW_MS });
-      expect(fetchCoinGeckoSolStats).toHaveBeenCalledTimes(1);
+      expect(fetchKrakenSol).toHaveBeenCalledTimes(1);
+      expect(fetchCoinPaprikaSolStats).toHaveBeenCalledTimes(1);
 
       vi.setSystemTime(NOW_MS + 60_000);
       await getMarketSnapshot({ nowMs: NOW_MS + 60_000 });
       expect(fetchKrakenSol).toHaveBeenCalledTimes(2);
-      expect(fetchCoinGeckoSolStats).toHaveBeenCalledTimes(1);
+      expect(fetchCoinPaprikaSolStats).toHaveBeenCalledTimes(1);
 
       vi.setSystemTime(NOW_MS + 5 * 60_000 + 1_000);
       await getMarketSnapshot({ nowMs: NOW_MS + 5 * 60_000 + 1_000 });
-      expect(fetchCoinGeckoSolStats).toHaveBeenCalledTimes(2);
+      expect(fetchCoinPaprikaSolStats).toHaveBeenCalledTimes(2);
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it("serves stale cached SOL stats with a warning when CoinGecko starts failing", async () => {
+  it("serves stale cached SOL data with a warning when Jupiter starts failing", async () => {
     vi.useFakeTimers();
     try {
       vi.setSystemTime(NOW_MS);
@@ -420,17 +474,20 @@ describe("getMarketSnapshot — cache and mock mode", () => {
       const first = await getMarketSnapshot({ nowMs: NOW_MS });
       expect(first.solana?.marketCapUsd).toBe(SOL_STATS.marketCapUsd);
 
-      vi.setSystemTime(NOW_MS + 6 * 60_000);
-      vi.mocked(fetchCoinGeckoSolStats).mockRejectedValue(
-        new ProviderError("coingecko", "coingecko 返回 HTTP 429"),
+      vi.setSystemTime(NOW_MS + 180_000);
+      vi.mocked(fetchJupiterSol).mockRejectedValue(
+        new ProviderError("jupiter", "jupiter 返回 HTTP 429"),
       );
-      const second = await getMarketSnapshot({ nowMs: NOW_MS + 6 * 60_000 });
+      const second = await getMarketSnapshot({ nowMs: NOW_MS + 180_000 });
+      expect(second.solana?.priceUsd).toBe(61.25);
       expect(second.solana?.change24hPct).toBe(SOL_STATS.change24hPct);
       expect(second.solana?.marketCapUsd).toBe(SOL_STATS.marketCapUsd);
-      expect(second.meta.sources.solanaStats).toBe("coingecko");
+      expect(second.meta.sources.solana).toBe("jupiter");
+      expect(second.meta.sources.solanaStats).toBe("jupiter");
       expect(second.meta.warnings).toContain(
-        "CoinGecko 暂时不可用，SOL 24 小时涨跌与市值正在使用缓存数据。",
+        "Jupiter 暂时不可用，SOL 价格与 24 小时指标正在使用缓存数据。",
       );
+      expect(fetchKrakenSol).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }
@@ -449,12 +506,13 @@ describe("getMarketSnapshot — cache and mock mode", () => {
     });
     expect(snapshot.leaderboard?.source).toBe("mock");
     expect(snapshot.leaderboard?.byVolume).toHaveLength(10);
-    expect(fetchDexScreenerOverview).not.toHaveBeenCalled();
+    expect(fetchJupiterOverview).not.toHaveBeenCalled();
     expect(fetchGtPoolOverview).not.toHaveBeenCalled();
     expect(fetchGtTrades).not.toHaveBeenCalled();
     expect(fetchKrakenSol).not.toHaveBeenCalled();
     expect(fetchCoinbaseSol).not.toHaveBeenCalled();
-    expect(fetchCoinGeckoSolStats).not.toHaveBeenCalled();
+    expect(fetchJupiterSol).not.toHaveBeenCalled();
+    expect(fetchCoinPaprikaSolStats).not.toHaveBeenCalled();
   });
 });
 
@@ -495,9 +553,9 @@ describe("getMarketSnapshot — on-chain leaderboard (D1)", () => {
 
     expect(snapshot.meta.warnings).toEqual([]);
     expect(snapshot.meta.sources).toEqual({
-      overview: "dexscreener",
-      solana: "kraken",
-      solanaStats: "coingecko",
+      overview: "jupiter",
+      solana: "jupiter",
+      solanaStats: "jupiter",
       leaderboard: "solana-rpc",
     });
     const board = snapshot.leaderboard;
@@ -591,8 +649,10 @@ describe("getMarketSnapshot — on-chain leaderboard (D1)", () => {
 
   it("derives the SOL/USD price from the token overview when SOL spot sources fail", async () => {
     setupHappyPath();
+    vi.mocked(fetchJupiterSol).mockRejectedValue(new ProviderError("jupiter", "jupiter down"));
     vi.mocked(fetchKrakenSol).mockRejectedValue(new ProviderError("kraken", "kraken down"));
     vi.mocked(fetchCoinbaseSol).mockRejectedValue(new ProviderError("coinbase", "coinbase down"));
+    vi.mocked(fetchCoinPaprikaSolStats).mockResolvedValue(SOL_STATS);
     vi.mocked(loadChainTrades).mockResolvedValue({
       trades: makeChainTrades(),
       remaining: 0,

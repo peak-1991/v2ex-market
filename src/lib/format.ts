@@ -1,11 +1,11 @@
 import type { ProviderId } from "./market/types";
 
 export const PROVIDER_LABELS: Record<ProviderId, string> = {
+  jupiter: "Jupiter",
   geckoterminal: "GeckoTerminal",
-  dexscreener: "DexScreener",
   kraken: "Kraken",
   coinbase: "Coinbase",
-  coingecko: "CoinGecko",
+  coinpaprika: "CoinPaprika",
   "solana-rpc": "Solana 公共 RPC",
   mock: "演示数据",
 };

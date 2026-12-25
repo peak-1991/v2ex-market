@@ -193,7 +193,7 @@ function safeIso(value: string | undefined): string | null {
 
 /**
  * Fallback overview built from the GeckoTerminal pool endpoint (plus optional
- * token metadata). Used when DexScreener is unavailable.
+ * token metadata). Used when Jupiter is unavailable.
  */
 export async function fetchGtPoolOverview(mint: string, pool: string): Promise<TokenOverview> {
   const poolUrl = `${GT_BASE}/networks/solana/pools/${pool}`;

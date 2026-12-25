@@ -10,14 +10,14 @@ import {
   getRuntimeConfig,
   type RuntimeConfig,
 } from "./config";
-import { fetchDexScreenerOverview } from "./dexscreener";
 import { fetchGtPoolOverview, fetchGtTrades, type RawTrade } from "./geckoterminal";
 import { shortError } from "./http";
+import { fetchJupiterOverview, fetchJupiterSol } from "./jupiter";
 import { buildLeaderboard } from "./leaderboard";
 import { getMockSnapshot } from "./mock";
 import {
   fetchCoinbaseSol,
-  fetchCoinGeckoSolStats,
+  fetchCoinPaprikaSolStats,
   fetchKrakenSol,
   type SolanaMarketStats,
 } from "./solana";
@@ -72,15 +72,15 @@ async function loadOverview(cfg: RuntimeConfig): Promise<Loaded<TokenOverview>> 
   const warnings: string[] = [];
 
   try {
-    const result = await cached(`ds:overview:${cfg.mint}:${cfg.pool}`, LIVE_CACHE, () =>
-      fetchDexScreenerOverview(cfg.mint, cfg.pool),
+    const result = await cached(`jup:overview:${cfg.mint}:${cfg.pool}`, LIVE_CACHE, () =>
+      fetchJupiterOverview(cfg.mint, cfg.pool),
     );
     if (result.stale) {
-      warnings.push("DexScreener 暂时不可用，代币价格正在使用缓存数据。");
+      warnings.push("Jupiter 暂时不可用，代币价格正在使用缓存数据。");
     }
-    return { data: result.value, source: "dexscreener", stale: result.stale, warnings };
-  } catch (dsError) {
-    warnings.push(`DexScreener 暂不可用，已切换至 GeckoTerminal 价格（${shortError(dsError)}）。`);
+    return { data: result.value, source: "jupiter", stale: result.stale, warnings };
+  } catch (jupError) {
+    warnings.push(`Jupiter 暂不可用，已切换至 GeckoTerminal 价格（${shortError(jupError)}）。`);
 
     try {
       const result = await cached(`gt:overview:${cfg.mint}:${cfg.pool}`, LIVE_CACHE, () =>
@@ -97,7 +97,7 @@ async function loadOverview(cfg: RuntimeConfig): Promise<Loaded<TokenOverview>> 
       };
     } catch (gtError) {
       throw new MarketDataError("行情数据源均不可用", {
-        details: [shortError(dsError), shortError(gtError)],
+        details: [shortError(jupError), shortError(gtError)],
         cause: gtError,
       });
     }
@@ -136,27 +136,76 @@ async function loadSolanaSpot(): Promise<{
   }
 }
 
-async function loadSolana(): Promise<LoadedSolana> {
-  // Spot price and the slower-moving 24h stats are fetched independently so a
-  // CoinGecko failure degrades only the stats, never the SOL price.
-  const statsPromise = (async (): Promise<{
-    data: SolanaMarketStats | null;
-    stale: boolean;
-    error: unknown;
-  }> => {
-    try {
-      const result = await cached("sol:coingecko:stats", SOL_STATS_CACHE, () =>
-        fetchCoinGeckoSolStats(),
-      );
-      return { data: result.value, stale: result.stale, error: null };
-    } catch (error) {
-      return { data: null, stale: false, error };
-    }
-  })();
+interface LoadedSolanaStats {
+  data: SolanaMarketStats | null;
+  source: ProviderId | null;
+  stale: boolean;
+  warnings: string[];
+  error: unknown;
+}
 
+/**
+ * Fallback SOL 24h stats loader, used only when Jupiter's SOL quote fails:
+ * CoinPaprika.
+ */
+async function loadSolanaStats(): Promise<LoadedSolanaStats> {
+  const warnings: string[] = [];
+
+  try {
+    const result = await cached("sol:coinpaprika:stats", SOL_STATS_CACHE, () =>
+      fetchCoinPaprikaSolStats(),
+    );
+    if (result.stale) {
+      warnings.push("CoinPaprika 暂时不可用，SOL 24 小时涨跌与市值正在使用缓存数据。");
+    }
+    return {
+      data: result.value,
+      source: "coinpaprika",
+      stale: result.stale,
+      warnings,
+      error: null,
+    };
+  } catch (cpError) {
+    return { data: null, source: null, stale: false, warnings, error: cpError };
+  }
+}
+
+async function loadSolana(): Promise<LoadedSolana> {
+  // Jupiter's token search returns the SOL/USD spot price together with its
+  // 24h change and market cap, so one cached call covers all SOL market data.
+  // Kraken/Coinbase and CoinPaprika are only fallbacks when Jupiter itself is
+  // unavailable.
+  const warnings: string[] = [];
+
+  try {
+    const result = await cached("sol:jupiter", LIVE_CACHE, () => fetchJupiterSol());
+    if (result.stale) {
+      warnings.push("Jupiter 暂时不可用，SOL 价格与 24 小时指标正在使用缓存数据。");
+    }
+    const value = result.value;
+    return {
+      data: {
+        priceUsd: value.priceUsd,
+        source: "jupiter",
+        change24hPct: value.change24hPct,
+        marketCapUsd: value.marketCapUsd,
+      },
+      source: "jupiter",
+      statsSource: "jupiter",
+      stale: result.stale,
+      warnings,
+    };
+  } catch (jupError) {
+    warnings.push(
+      `Jupiter SOL 行情暂不可用，已切换至 Kraken / Coinbase 与 CoinPaprika（${shortError(jupError)}）。`,
+    );
+  }
+
+  const statsPromise = loadSolanaStats();
   const spot = await loadSolanaSpot();
-  const warnings = [...spot.warnings];
+  warnings.push(...spot.warnings);
   const stats = await statsPromise;
+  warnings.push(...stats.warnings);
 
   if (!spot.data) {
     return { data: null, source: null, statsSource: null, stale: false, warnings };
@@ -164,8 +213,6 @@ async function loadSolana(): Promise<LoadedSolana> {
 
   if (!stats.data) {
     warnings.push(`SOL 24 小时涨跌与市值暂不可用（${shortError(stats.error)}）。`);
-  } else if (stats.stale) {
-    warnings.push("CoinGecko 暂时不可用，SOL 24 小时涨跌与市值正在使用缓存数据。");
   }
 
   return {
@@ -175,7 +222,7 @@ async function loadSolana(): Promise<LoadedSolana> {
       marketCapUsd: stats.data?.marketCapUsd ?? null,
     },
     source: spot.source,
-    statsSource: stats.data ? "coingecko" : null,
+    statsSource: stats.data ? stats.source : null,
     stale: spot.stale,
     warnings,
   };

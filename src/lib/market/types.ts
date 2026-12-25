@@ -1,9 +1,9 @@
 export type ProviderId =
+  | "jupiter"
   | "geckoterminal"
-  | "dexscreener"
   | "kraken"
   | "coinbase"
-  | "coingecko"
+  | "coinpaprika"
   | "solana-rpc"
   | "mock";
 

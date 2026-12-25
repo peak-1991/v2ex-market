@@ -2,10 +2,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProviderError } from "./http";
 import {
   fetchCoinbaseSol,
-  fetchCoinGeckoSolStats,
+  fetchCoinPaprikaSolStats,
   fetchKrakenSol,
   parseCoinbaseTicker,
-  parseCoinGeckoSimplePrice,
+  parseCoinPaprikaTicker,
   parseKrakenTicker,
   type KrakenTickerPayload,
 } from "./solana";
@@ -67,46 +67,39 @@ describe("parseCoinbaseTicker", () => {
   });
 });
 
-describe("parseCoinGeckoSimplePrice", () => {
+describe("parseCoinPaprikaTicker", () => {
   it("reads the rolling 24h change and market cap for solana", () => {
     expect(
-      parseCoinGeckoSimplePrice({
-        solana: {
-          usd: 61.89,
-          usd_market_cap: 36_934_535_108.73,
-          usd_24h_change: 2.727878251948441,
+      parseCoinPaprikaTicker({
+        id: "sol-solana",
+        quotes: {
+          USD: {
+            price: 62.32,
+            market_cap: 37_180_876_401,
+            percent_change_24h: 2.87,
+          },
         },
       }),
-    ).toEqual({
-      change24hPct: 2.727878251948441,
-      marketCapUsd: 36_934_535_108.73,
-    });
+    ).toEqual({ change24hPct: 2.87, marketCapUsd: 37_180_876_401 });
   });
 
   it("keeps one valid stat when the other is missing", () => {
-    expect(parseCoinGeckoSimplePrice({ solana: { usd_24h_change: -3.5 } })).toEqual({
-      change24hPct: -3.5,
+    expect(parseCoinPaprikaTicker({ quotes: { USD: { percent_change_24h: -1.2 } } })).toEqual({
+      change24hPct: -1.2,
       marketCapUsd: null,
     });
-    expect(
-      parseCoinGeckoSimplePrice({ solana: { usd_market_cap: 30_000_000_000 } }),
-    ).toEqual({
+    expect(parseCoinPaprikaTicker({ quotes: { USD: { market_cap: 30_000_000_000 } } })).toEqual({
       change24hPct: null,
       marketCapUsd: 30_000_000_000,
     });
   });
 
   it("throws a ProviderError on errors and unusable payloads", () => {
-    expect(() => parseCoinGeckoSimplePrice({ status: { error_code: 429 } })).toThrow(
-      ProviderError,
-    );
-    expect(() => parseCoinGeckoSimplePrice(null)).toThrow(ProviderError);
-    expect(() => parseCoinGeckoSimplePrice({ solana: {} })).toThrow(ProviderError);
+    expect(() => parseCoinPaprikaTicker({ error: "id not found" })).toThrow(ProviderError);
+    expect(() => parseCoinPaprikaTicker(null)).toThrow(ProviderError);
+    expect(() => parseCoinPaprikaTicker({ quotes: {} })).toThrow(ProviderError);
     expect(() =>
-      parseCoinGeckoSimplePrice({ solana: { usd_24h_change: "nope", usd_market_cap: 0 } }),
-    ).toThrow(ProviderError);
-    expect(() =>
-      parseCoinGeckoSimplePrice({ solana: { usd_24h_change: Number.NaN, usd_market_cap: -1 } }),
+      parseCoinPaprikaTicker({ quotes: { USD: { percent_change_24h: "nope", market_cap: 0 } } }),
     ).toThrow(ProviderError);
   });
 });
@@ -138,18 +131,18 @@ describe("fetch helpers", () => {
     );
   });
 
-  it("fetchCoinGeckoSolStats requests rolling 24h change and market cap", async () => {
+  it("fetchCoinPaprikaSolStats requests the SOL ticker and parses the response", async () => {
     const fetchMock = vi.fn(async (_input: RequestInfo | URL) =>
       jsonResponse({
-        solana: { usd: 61.89, usd_market_cap: 36_934_535_108.73, usd_24h_change: 2.73 },
+        quotes: { USD: { market_cap: 37_180_876_401, percent_change_24h: 2.87 } },
       }),
     );
     vi.stubGlobal("fetch", fetchMock);
 
-    const stats = await fetchCoinGeckoSolStats();
-    expect(stats).toEqual({ change24hPct: 2.73, marketCapUsd: 36_934_535_108.73 });
+    const stats = await fetchCoinPaprikaSolStats();
+    expect(stats).toEqual({ change24hPct: 2.87, marketCapUsd: 37_180_876_401 });
     expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
-      "https://api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=usd&include_24hr_change=true&include_market_cap=true",
+      "https://api.coinpaprika.com/v1/tickers/sol-solana?quotes=USD",
     );
   });
 
@@ -157,6 +150,6 @@ describe("fetch helpers", () => {
     vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ message: "down" }, false, 503)));
     await expect(fetchKrakenSol()).rejects.toBeInstanceOf(ProviderError);
     await expect(fetchCoinbaseSol()).rejects.toBeInstanceOf(ProviderError);
-    await expect(fetchCoinGeckoSolStats()).rejects.toBeInstanceOf(ProviderError);
+    await expect(fetchCoinPaprikaSolStats()).rejects.toBeInstanceOf(ProviderError);
   });
 });

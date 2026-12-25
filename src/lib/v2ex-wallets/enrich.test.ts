@@ -56,9 +56,9 @@ function snapshotWith(
     meta: {
       generatedAt: "2026-12-25T00:00:00.000Z",
       sources: {
-        overview: "dexscreener",
+        overview: "jupiter",
         solana: "kraken",
-        solanaStats: "coingecko",
+        solanaStats: "coinpaprika",
         leaderboard: "geckoterminal",
       },
       warnings: [],

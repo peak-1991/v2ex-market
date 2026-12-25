@@ -3,8 +3,8 @@ import type { SolanaSpotPrice } from "./types";
 
 const KRAKEN_TICKER_URL = "https://api.kraken.com/0/public/Ticker?pair=SOLUSD";
 const COINBASE_TICKER_URL = "https://api.exchange.coinbase.com/products/SOL-USD/ticker";
-const COINGECKO_SOL_URL =
-  "https://api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=usd&include_24hr_change=true&include_market_cap=true";
+const COINPAPRIKA_SOL_URL =
+  "https://api.coinpaprika.com/v1/tickers/sol-solana?quotes=USD";
 
 export interface KrakenTickerPayload {
   error?: string[];
@@ -66,28 +66,30 @@ function finiteNumberOrNull(value: unknown): number | null {
 }
 
 /**
- * CoinGecko simple price keyed by coin id:
- * `{ solana: { usd, usd_24h_change, usd_market_cap } }`.
+ * CoinPaprika ticker for SOL:
+ * `{ quotes: { USD: { percent_change_24h, market_cap } } }`.
  */
-export function parseCoinGeckoSimplePrice(payload: unknown): SolanaMarketStats {
+export function parseCoinPaprikaTicker(payload: unknown): SolanaMarketStats {
   const root = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : null;
-  const solanaRaw = root?.solana;
-  const solana =
-    solanaRaw && typeof solanaRaw === "object" ? (solanaRaw as Record<string, unknown>) : null;
-  if (!solana) {
-    throw new ProviderError("coingecko", "CoinGecko 未返回 Solana 行情");
+  const quotesRaw = root?.quotes;
+  const quotes =
+    quotesRaw && typeof quotesRaw === "object" ? (quotesRaw as Record<string, unknown>) : null;
+  const usdRaw = quotes?.USD;
+  const usd = usdRaw && typeof usdRaw === "object" ? (usdRaw as Record<string, unknown>) : null;
+  if (!usd) {
+    throw new ProviderError("coinpaprika", "CoinPaprika 未返回 Solana 行情");
   }
 
-  const change24hPct = finiteNumberOrNull(solana.usd_24h_change);
-  const rawCap = finiteNumberOrNull(solana.usd_market_cap);
+  const change24hPct = finiteNumberOrNull(usd.percent_change_24h);
+  const rawCap = finiteNumberOrNull(usd.market_cap);
   const marketCapUsd = rawCap !== null && rawCap > 0 ? rawCap : null;
   if (change24hPct === null && marketCapUsd === null) {
-    throw new ProviderError("coingecko", "CoinGecko 返回的 SOL 24 小时涨跌与市值无效");
+    throw new ProviderError("coinpaprika", "CoinPaprika 返回的 SOL 24 小时涨跌与市值无效");
   }
   return { change24hPct, marketCapUsd };
 }
 
-export async function fetchCoinGeckoSolStats(): Promise<SolanaMarketStats> {
-  const payload = await fetchJson<unknown>(COINGECKO_SOL_URL, { provider: "coingecko" });
-  return parseCoinGeckoSimplePrice(payload);
+export async function fetchCoinPaprikaSolStats(): Promise<SolanaMarketStats> {
+  const payload = await fetchJson<unknown>(COINPAPRIKA_SOL_URL, { provider: "coinpaprika" });
+  return parseCoinPaprikaTicker(payload);
 }

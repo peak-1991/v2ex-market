@@ -3,7 +3,7 @@
 > 调研与实测时间：2026-12-25（UTC 03:40–04:45 / 北京时间 11:40–12:45）。
 > 免费公共 API 的额度、字段与访问策略可能随时调整，上线前建议再核对一次。
 >
-> **更新（2026-12-25 晚）**：GeckoTerminal `/trades` 实测约 5 次请求后即返回 429，已不再适合作为主源。龙虎榜主源改为 **Solana 公共 JSON-RPC 直连 + D1 增量缓存**，GeckoTerminal 仅作兜底；第 8 节记录本次追加调研、方案与验证结果。下文第 3–6 节中「GeckoTerminal 为龙虎榜唯一数据源」等描述为首次调研时的历史记录。
+> **更新（2026-12-25 晚）**：GeckoTerminal `/trades` 实测约 5 次请求后即返回 429，已不再适合作为主源。龙虎榜主源改为 **Solana 公共 JSON-RPC 直连 + D1 增量缓存**，GeckoTerminal 仅作兜底；第 8 节记录本次追加调研、方案与验证结果。随后用户反馈 CoinGecko 与 DexScreener 也不稳定，代币概览与 SOL 现价 / 24h 统计主源改为 **Jupiter Tokens v2**（免费无 Key），SOL 统计增加 CoinPaprika 兜底，第 9 节记录本次调研与验证。随后应用户要求，**DexScreener 与 CoinGecko 已从项目中完全移除**（不再作为兜底源）：$V2EX 概览只保留 Jupiter → GeckoTerminal，SOL 统计只保留 Jupiter → CoinPaprika，SOL 现价兜底为 Kraken → Coinbase。下文第 3–6 节中关于 DexScreener / CoinGecko 为主源或兜底、GeckoTerminal 为龙虎榜唯一数据源的描述为首次调研时的历史记录。
 
 ## 1. 目标与约束
 
@@ -36,10 +36,10 @@
 | 数据源 | 用途 | 鉴权与免费额度 | 关键端点 | 结论与注意事项 |
 | --- | --- | --- | --- | --- |
 | **GeckoTerminal** | 主池逐笔成交（龙虎榜）、概览兜底 | 无需 Key。公开文档约 10 次/分钟，实测连续 8–10 次快速请求后返回 HTTP 429，**按保守口径对待** | `GET https://api.geckoterminal.com/api/v2/networks/solana/pools/{pool}/trades`；`GET /networks/solana/pools/{pool}`；`GET /networks/solana/tokens/{mint}` | **原选为龙虎榜唯一数据源**；2026-12-25 追加实测约 5 次快速请求后即 429，已降级为兜底数据源（见第 8 节）。`/trades` 返回主池最近 24 小时成交，最多 300 笔，无分页；每条含 `tx_from_address`（交易钱包）、`kind`（buy/sell）、`volume_in_usd`、`block_timestamp`。详见第 4 节 |
-| **DexScreener** | 代币当前价格、24h 涨跌与市值（及流动性、成交额等概览） | 无需 Key。token/pair 端点约 300 次/分钟 | `GET https://api.dexscreener.com/latest/dex/tokens/{mint}` | **选为 $V2EX 价格与 24h 涨跌 / 市值主源**。响应快、字段全（`priceChange.h24`、`marketCap` / `fdv`）；多交易对时按配置主池地址精确匹配 |
-| **Kraken** | SOL/USD 当前价格 | 无需 Key。公开 REST 建议每 IP ≤ 1 次/秒 | `GET https://api.kraken.com/0/public/Ticker?pair=SOLUSD` | **选为 SOL 价格主源**。Ticker 的 `c[0]` 为最新成交价，请求体远小于原来的 721 根小时线 |
-| **Coinbase Exchange** | SOL/USD 兜底价格 | 无需 Key。公共端点约 10 次/秒 | `GET https://api.exchange.coinbase.com/products/SOL-USD/ticker` | **选为 SOL 备用源**。`price` 字段为最新成交价 |
-| **CoinGecko** | SOL 近 24h 涨跌幅与当前市值（补充指标源） | 无需 Key。公共 Simple Price 端点按 IP 限流（约 5–15 次/分钟），响应经 Cloudflare 缓存 `max-age=30, s-maxage=60`；服务端再缓存 5 分钟 | `GET https://api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=usd&include_24hr_change=true&include_market_cap=true` | **选为 SOL 24h 涨跌与市值唯一来源**，与 SOL 现价独立请求、独立降级。返回 `usd_24h_change`、`usd_market_cap` 与 `usd`；失败时仅这两项为 `null` / `—`。5 分钟缓存把调用压到每 isolate ≤ 288 次/天（对比 CoinPaprika 响应头公布的 20,000 次/月配额更宽裕） |
+| **DexScreener** | 代币当前价格、24h 涨跌与市值（及流动性、成交额等概览） | 无需 Key。token/pair 端点约 300 次/分钟 | `GET https://api.dexscreener.com/latest/dex/tokens/{mint}` | **已移除**（原为 $V2EX 价格主源，后降为兜底；2026-12-25 晚按要求从项目中删除） |
+| **Kraken** | SOL/USD 当前价格 | 无需 Key。公开 REST 建议每 IP ≤ 1 次/秒 | `GET https://api.kraken.com/0/public/Ticker?pair=SOLUSD` | **现为 SOL 价格兜底**（Jupiter 为主源）。Ticker 的 `c[0]` 为最新成交价，请求体远小于原来的 721 根小时线 |
+| **Coinbase Exchange** | SOL/USD 兜底价格 | 无需 Key。公共端点约 10 次/秒 | `GET https://api.exchange.coinbase.com/products/SOL-USD/ticker` | **现为 SOL 价格第二兜底**（Jupiter 不可用时 Kraken → Coinbase）。`price` 字段为最新成交价 |
+| **CoinGecko** | SOL 近 24h 涨跌幅与当前市值（补充指标源） | 无需 Key。公共 Simple Price 端点按 IP 限流（约 5–15 次/分钟），响应经 Cloudflare 缓存 `max-age=30, s-maxage=60`；服务端再缓存 5 分钟 | `GET https://api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=usd&include_24hr_change=true&include_market_cap=true` | **已移除**（原为 SOL 24h 统计来源 / 兜底；2026-12-25 晚按要求从项目中删除） |
 | OKX DEX API | 链上成交明细备选 | 需 API Key | `GET https://web3.okx.com/api/v6/dex/market/trades?chainIndex=501&tokenContractAddress=...` | 无鉴权实测返回 **HTTP 402**，需要付费/Key 方案，未采用 |
 | Birdeye | 链上成交明细 / 行情 | 需 API Key；免费 Standard 约 30,000 CU/月、1 rps | `https://public-api.birdeye.so` | 未集成。需注册且额度小，可作为后续可选增强 |
 | Solscan / Helius RPC | 用 `getSignaturesForAddress` + `getTransaction` 自建更长窗口 | 公共 RPC 限流紧，逐笔交易需大量请求 | Solana JSON-RPC | **最终采用**：无需 Key 的公共节点 + D1 增量缓存，仅对新增签名拉取交易详情，默认每轮最多 25 笔（见第 8 节） |
@@ -60,7 +60,7 @@
 | 24h 涨跌 | +11.064% | +11.2% |
 | 24h 交易笔数 | 买 19 / 卖 18；独立买家 18 / 卖家 15 / 交易者 29 | 买 20 / 卖 20 |
 
-> 两个数据源的价格、成交额与笔数存在小幅差异属正常现象（采样时点与聚合口径不同）。看板以 DexScreener 作为价格主源；SOL 价格来自 Kraken Ticker（同一时点约 61.25）。
+> 两个数据源的价格、成交额与笔数存在小幅差异属正常现象（采样时点与聚合口径不同）。（历史记录：当时看板以 DexScreener 作为价格主源、SOL 价格来自 Kraken Ticker；现主源为 Jupiter，DexScreener / CoinGecko 已移除。）
 
 ### 4.2 GeckoTerminal `/trades` 实测（龙虎榜数据源）
 
@@ -100,7 +100,7 @@
 - CoinGecko Simple Price（2026-12-25 07:56 UTC 补充实测）：
   `{ "solana": { "usd": 61.89, "usd_market_cap": 36934535108.73105, "usd_24h_change": 2.727878251948441 } }`。
   同一时点 CoinPaprika（`percent_change_24h: 2.47`、`market_cap: 36909232211`）与 CoinLore（`percent_change_24h: 2.37`、`market_cap_usd: 33559185695`）也可用，但 CoinPaprika 响应头显示月度配额 20,000、CoinLore 市值口径偏差较大，因此选用字段简洁且经 CDN 缓存的 CoinGecko。
-- 现有 SOL 现价仍由 Kraken / Coinbase 提供（45 秒缓存）；CoinGecko 只补充 24h 涨跌与市值（5 分钟缓存），不参与现价主备链。
+- 最新方案（第 9 节）：SOL 现价、24h 涨跌与市值统一由 Jupiter Tokens v2 提供（同一次查询，45 秒缓存）；Kraken / Coinbase 与 CoinPaprika 仅作为 Jupiter 不可用时的兜底；CoinGecko 与 DexScreener 已移除。
 
 ## 5. 最终数据架构
 
@@ -122,17 +122,17 @@
 
 | 数据 | 主源 | 兜底 | 再失败时 |
 | --- | --- | --- | --- |
-| $V2EX 当前价格、24h 涨跌与市值 | DexScreener `/tokens/{mint}`（主池精确匹配；`priceChange.h24`、`marketCap` / `fdv`） | GeckoTerminal 主池 + token 元数据 | 整体返回 503，页面显示错误态并自动重试 |
-| SOL 当前价格 | Kraken Ticker | Coinbase Ticker | `solana: null`，SOL 价格卡片提示暂不可用，不影响 V2EX 价格与龙虎榜 |
-| SOL 24h 涨跌与市值 | CoinGecko Simple Price（5 分钟缓存） | 过期缓存兜底（30 分钟内） | 两字段为 `null`，页面显示 `—` 并写入 `meta.warnings`，SOL 现价仍正常展示 |
+| $V2EX 当前价格、24h 涨跌与市值 | Jupiter Tokens v2（`tokens/v2/search`；`usdPrice`、`stats24h`、`mcap` / `fdv`、`liquidity`） | GeckoTerminal 主池 + token 元数据 | 整体返回 503，页面显示错误态并自动重试 |
+| SOL 当前价格 | Jupiter Tokens v2（`usdPrice`，与 24h 指标同一次查询，45 秒缓存） | Kraken Ticker → Coinbase Ticker | `solana: null`，SOL 价格卡片提示暂不可用，不影响 V2EX 价格与龙虎榜 |
+| SOL 24h 涨跌与市值 | Jupiter Tokens v2（`stats24h.priceChange` / `mcap`，与现价同一次查询，45 秒缓存） | 仅 Jupiter 不可用时：CoinPaprika → 过期缓存兜底（30 分钟内） | 两字段为 `null`，页面显示 `—` 并写入 `meta.warnings`，SOL 现价仍正常展示（兜底可用时） |
 | 龙虎榜 | Solana 公共 RPC 增量同步（D1 `market_pool_trade_scans` 缓存） | D1 已缓存成交（RPC 失败时）→ GeckoTerminal 主池 `/trades`（过期缓存 30 分钟内） | `leaderboard: null`，龙虎榜区域提示暂不可用并支持重试，价格不受影响 |
 
 任何降级、缓存过期兜底与截断都会写入 `meta.warnings`，并在页面顶部以提示条展示，不静默掩盖。
 
 ### 5.3 缓存策略
 
-- 进程内（每个 Worker isolate 一份）TTL 缓存：价格类 45 秒，SOL 24h 涨跌与市值 5 分钟，GeckoTerminal 龙虎榜（兜底路径）120 秒；上游失败时可在 30 分钟内继续返回旧值（stale-on-error），并附带提示；并发请求自动合并（in-flight dedupe）。
-- 常规刷新一次完整快照的外部请求数（链上主源）：DexScreener 1 + Kraken 1 + CoinGecko（5 分钟缓存）+ Solana RPC 1 次签名列表 + 新交易详情 0–2 次（首次回填最多 25 笔）；回退 GeckoTerminal 时为 DexScreener 1 + GeckoTerminal `/trades` 1 + Kraken 1 + CoinGecko 1 = 最多 **4 次**。
+- 进程内（每个 Worker isolate 一份）TTL 缓存：价格类与 Jupiter SOL 行情 45 秒，Jupiter 不可用时的 CoinPaprika SOL 统计 5 分钟，GeckoTerminal 龙虎榜（兜底路径）120 秒；上游失败时可在 30 分钟内继续返回旧值（stale-on-error），并附带提示；并发请求自动合并（in-flight dedupe）。
+- 常规刷新一次完整快照的外部请求数（链上主源）：Jupiter 2 次（代币概览 1 + SOL 行情 1，均 45 秒缓存）+ Solana RPC 1 次签名列表 + 新交易详情 0–2 次（首次回填最多 25 笔）；仅 Jupiter 不可用时额外请求 Kraken / Coinbase 1–2 次与 CoinPaprika 1 次（5 分钟缓存）。回退 GeckoTerminal 且 Jupiter SOL 也失败时最多约 **9 次**（含 Kraken / Coinbase 与 CoinPaprika 兜底）。
 - API 响应带 `Cache-Control: public, max-age=0, s-maxage=30, stale-while-revalidate=60`，后续可在 Cloudflare 上为 `/api/market*` 配 Cache Rule 做边缘缓存，进一步降低回源与上游压力。
 
 ## 6. 风险与注意事项
@@ -194,3 +194,47 @@
 - 首次部署或 D1 为空时需要多轮刷新回填近 24 小时成交（默认每轮 25 笔，约 3 轮），期间 `meta.warnings` 提示剩余笔数，榜单可能暂不完整。
 - 近 24 小时签名超过 1000 条时截断（`truncated: true`）。
 - 公共 RPC 仍可能限流或短暂不可用：自动切换备用节点、继续使用 D1 已缓存成交，最后回退 GeckoTerminal；也可通过 `SOLANA_RPC_URLS` 配置自己的免费节点（如 Helius 免费 Key）。
+
+## 9. 追加调研：CoinGecko / DexScreener 替代方案（2026-12-25 晚）
+
+### 9.1 触发
+
+用户反馈 CoinGecko（SOL 24h 涨跌与市值）和 DexScreener（$V2EX 价格、24h 涨跌与市值）仍不稳定。重新探测免费无 Key 数据源（2026-12-25 约 11:30 UTC，经本地代理）。
+
+### 9.2 实测与评估
+
+| 数据源 | 实测结果 | 结论 |
+| --- | --- | --- |
+| **Jupiter Tokens v2**（`https://lite-api.jup.ag/tokens/v2/search?query={mint}`） | HTTP 200。返回 `usdPrice`、`stats24h`（`priceChange`、`buyVolume`、`sellVolume`、`numBuys`、`numSells`、`numTraders`）、`mcap`、`fdv`、`liquidity`、`circSupply`、`totalSupply`、`icon`、`twitter`、`website`、`graduatedPool`、`graduatedAt`、`launchpad`。查询 SOL mint 同样返回 `usdPrice`、`mcap ≈ 37.18B` 与 `stats24h.priceChange ≈ 3.19` | **选为代币概览与 SOL 现价 / 24h 统计主源**。免费无 Key，CloudFront 缓存 `max-age=10`；响应头 `x-ratelimit-*` 显示约 5 次/10 秒/IP，突发第 6 次会出现 429，配合 45 秒服务端缓存（SOL 统计兜底 CoinPaprika 5 分钟）后每 isolate 约 2.7 次/分钟，余量充足 |
+| **CoinPaprika**（`/v1/tickers/sol-solana?quotes=USD`） | HTTP 200，`quotes.USD.percent_change_24h`、`market_cap` 可用；响应头 `ratelimit-limit: 20000`（月度配额）、`remaining` / `reset`；连续 5 次请求均 200（命中 CDN 缓存） | **选为 SOL 统计兜底**（仅 Jupiter 不可用时请求）。需注意 ID 为 `sol-solana`（不是 `solana`），20,000 次/月配额按 IP 计 |
+| CoinGecko Simple Price | 经代理测试 6 次成功（Cloudflare 缓存 HIT），但共享出口 IP 下仍频繁 429，与用户反馈一致 | 先降为 SOL 统计最后兜底，后**已移除** |
+| CryptoCompare（`pricemultifull`） | HTTP 401，`API key required` | 放弃 |
+| CoinLore（`/api/ticker/?id=48543`） | HTTP 200，但 `csupply ≈ 543M`、`market_cap_usd ≈ 33.8B`，明显滞后（实际约 596M / 37B）；24h 涨跌可用 | 不用于市值，未采用 |
+| CoinMarketCap 公共 `data-api/v3/cryptocurrency/detail` | HTTP 200，`statistics.priceChangePercentage24h`、`marketCap` 可用，5 次请求均 200（CloudFront 缓存）；非官方公开端点、无限流说明 | 评估后未采用（非官方接口，稳定性与条款风险） |
+| Binance 24h Ticker | HTTP 200，有 `priceChangePercent`，无市值 | 未采用（缺市值） |
+| CoinCap / Messari / CoinCodex / Pump.fun frontend API | TLS 握手失败 / 404 / 530（error 1016） | 放弃 |
+| GeckoTerminal 主池端点（`/networks/solana/pools/{pool}`） | 突发第 5 次、第 7–10 次返回 429，限流与 `/trades` 相近 | 仅作为代币概览兜底 |
+| DexScreener | 用户反馈不稳定 | 先保留为代币概览最后兜底，后**已移除** |
+
+### 9.3 最终方案
+
+- **代币概览降级链**：Jupiter → GeckoTerminal 主池 + token 元数据。
+  - Jupiter 字段映射：`usdPrice` → `priceUsd`；`stats24h.priceChange` → `change24hPct`；`stats24h.buyVolume + sellVolume` → `volume24hUsd`；`mcap` / `fdv` → `marketCapUsd` / `fdvUsd`（缺失时用 `usdPrice × circSupply / totalSupply`）；`liquidity × 2` → `liquidityUsd`（Jupiter 为单边流动性，×2 与 GeckoTerminal `reserve_in_usd` 双边口径对齐）；`stats24h.numBuys / numSells / numTraders` → `txns24h`；`icon` / `website` / `twitter` → `imageUrl` / `websites` / `socials`；`graduatedAt` → `primaryPool.createdAt`；`graduatedPool === pool` 时 DEX 显示为 `PumpSwap`。
+  - Jupiter 不返回 `priceSol`，由服务端用 `priceUsd / SOL 现价` 统一派生（`assembleSnapshot` 已有逻辑）。
+- **SOL 行情降级链（现价 + 24h 涨跌 + 市值）**：Jupiter 主源——查询 SOL mint 一次同时返回 `usdPrice`、`stats24h.priceChange` 与 `mcap`，共用 45 秒缓存。仅当 Jupiter 失败时，SOL 现价回退 Kraken → Coinbase（45 秒缓存），24h 涨跌与市值回退 CoinPaprika（5 分钟缓存），带 30 分钟过期缓存兜底。
+- **龙虎榜**：保持 Solana RPC + D1 增量缓存（第 8 节）不变；Jupiter 不提供按钱包聚合的逐笔成交。
+- 用户进一步要求「除了 Jupiter 不能实现的，其他所有都用 Jupiter」：SOL 现价由 Kraken / Coinbase 主源改为 Jupiter 主源（与 SOL 统计合并为同一次请求），Kraken / Coinbase、CoinPaprika 仅在 Jupiter 不可用时兜底。
+- **移除 DexScreener / CoinGecko**：应用户要求，二者不再作为兜底源，相关 provider 代码、测试、类型与文档说明已删除；$V2EX 概览仅保留 Jupiter → GeckoTerminal（均失败返回 503），SOL 统计失败时不再回退 CoinGecko（显示 `—`）。
+
+### 9.4 验证结果
+
+- 本地实测 `GET /api/market`：`meta.sources` 为 `{ overview: "jupiter", solana: "jupiter", solanaStats: "jupiter", leaderboard: "solana-rpc" }`，无 warnings（Jupiter 失败时 `solana` 为 `kraken` 或 `coinbase`、`solanaStats` 为 `coinpaprika` 或 `null`）。
+- 数值对比（同一时段）：Jupiter `priceUsd 0.0017899`、`marketCapUsd 1,789,893.65`、`liquidityUsd 133,168.27`（×2 后）、`volume24hUsd 3,202.60`，与 GeckoTerminal（`marketCap 1,783,509`、`reserve 132,984`、`volume 3,153`）处于同一量级，差异来自采样时点与统计口径；SOL `change24hPct 3.11`、`marketCapUsd 37.16B` 与 CoinPaprika 一致。
+- 单元测试：新增 `jupiter.test.ts` 与 CoinPaprika 解析用例，服务层覆盖降级链；移除 DexScreener / CoinGecko 相关测试后，全量 14 个测试文件、146 条用例通过。
+
+### 9.5 注意事项
+
+- Jupiter `lite-api.jup.ag` 与 CoinPaprika 均按出口 IP 限流；Cloudflare Workers 共享出口 IP 时仍可能偶发 429，因此保留 Jupiter 主源 + GeckoTerminal / CoinPaprika / Kraken / Coinbase 兜底与 30 分钟过期缓存兜底。SOL 现价也走 Jupiter 后，每个 isolate 每 45 秒最多 2 次 Jupiter 请求（代币概览 + SOL 行情，约 2.7 次/分钟），仍远低于实测约 5 次/10 秒/IP 的限制。
+- Jupiter `stats24h` 的成交统计口径与主池链上逐笔统计（龙虎榜）不完全一致，页面价格卡片与龙虎榜的成交额/笔数可能存在小幅差异。
+- Jupiter 的 `liquidity` 为单边流动性，展示时已 ×2；如后续 Jupiter 调整字段含义，需要重新核对。
+- 未新增环境变量；所有新数据源均无需 Key。
