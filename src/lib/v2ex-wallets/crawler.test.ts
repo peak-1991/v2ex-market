@@ -6,15 +6,18 @@ import {
   runCrawlBatch,
   type CrawlEnv,
 } from "./crawler";
-import { getState, loadBoundWalletMap, queueMembers } from "./store";
+import { getState, loadBoundWalletMap, queueMembers, upsertBoundWallet } from "./store";
 import { createTestD1, type TestD1 } from "./testing";
 
 const W1 = "4DmZnXBzRzZpHmRhDSyGzZrMStPkw7DzpzwuC9X2w6AR";
 const W2 = "BYS2b1FGbYAd12EBz6Ln88Kg81aQD3htyhzN8g8aN8R7";
 const W3 = "H5uYBn9MSrMTEz9deLDGBe9eczsfzXjZjX1xVcB6FJgU";
+const W4 = "8MsYM6e28H5cQ7U7nT1pEQ2nKgSNEraBKsr41RexwDab";
+const W5 = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU";
 
 const T0 = Date.UTC(2026, 11, 25, 4, 0, 0);
 const HOUR_SEC = 3600;
+const DAY_MS = 86_400_000;
 
 const ENV: CrawlEnv = {
   V2EX_API_TOKEN: "test-token",
@@ -595,6 +598,272 @@ describe("runCrawlBatch — member page rate limiting and failures", () => {
   });
 });
 
+describe("runCrawlBatch — periodic recheck of previously checked members", () => {
+  async function seedMember(
+    database: TestD1,
+    row: {
+      username: string;
+      status: "pending" | "bound" | "unbound" | "failed";
+      walletAddress?: string | null;
+      checkedAtIso?: string | null;
+      attempts?: number;
+      priority?: number;
+      createdAtIso?: string;
+    },
+  ): Promise<void> {
+    const createdAt = row.createdAtIso ?? new Date(T0 - 30 * DAY_MS).toISOString();
+    await database
+      .prepare(
+        `INSERT INTO v2ex_wallet_crawl_members
+           (username, status, wallet_address, priority, source, discovered_from, attempts,
+            checked_at, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, 'test', 'test:seed', ?5, ?6, ?7, ?7)`,
+      )
+      .bind(
+        row.username,
+        row.status,
+        row.walletAddress ?? null,
+        row.priority ?? 10,
+        row.attempts ?? 1,
+        row.checkedAtIso ?? null,
+        createdAt,
+      )
+      .run();
+  }
+
+  it("does not recheck members whose results are still fresh", async () => {
+    const database = openDb();
+    await upsertBoundWallet(database, {
+      walletAddress: W1,
+      username: "alice",
+      nowIso: new Date(T0 - 10 * DAY_MS).toISOString(),
+    });
+    await seedMember(database, {
+      username: "alice",
+      status: "bound",
+      walletAddress: W1,
+      checkedAtIso: new Date(T0 - 10 * DAY_MS).toISOString(),
+    });
+    await seedMember(database, {
+      username: "bob",
+      status: "unbound",
+      walletAddress: null,
+      checkedAtIso: new Date(T0 - 1 * DAY_MS).toISOString(),
+    });
+    const { fetchImpl, calls } = makeFetch((url) => {
+      if (url.endsWith("/member/alice") || url.endsWith("/member/bob")) {
+        throw new Error("fresh members must not be refetched");
+      }
+      return htmlResponse("nope", 404);
+    });
+
+    const result = await runCrawlBatch(database, {
+      env: {},
+      nowMs: T0,
+      fetchImpl,
+      sleep: async () => {},
+      random: () => 0,
+    });
+    expect(result.ran).toBe(true);
+    expect(result.requeued).toBe(0);
+    expect(result.checked).toEqual([]);
+    expect(result.pendingRemaining).toBe(0);
+    expect(calls).toHaveLength(0);
+    expect((await loadBoundWalletMap(database)).get(W1)).toBe("alice");
+  });
+
+  it("rechecks stale unbound/bound users and applies bind, rebind and unbind changes", async () => {
+    const database = openDb();
+    const old = new Date(T0 - 20 * DAY_MS).toISOString();
+    for (const [wallet, username] of [
+      [W1, "alice"],
+      [W2, "carol"],
+      [W3, "dave"],
+      [W5, "fresh"],
+    ] as const) {
+      await upsertBoundWallet(database, { walletAddress: wallet, username, nowIso: old });
+    }
+
+    // Stale: alice (bound, 15d > 14d), carol (bound, 15d), dave (bound, 15d),
+    // bob (unbound, 8d > 7d). Fresh: fresh (bound, 2d).
+    await seedMember(database, {
+      username: "alice",
+      status: "bound",
+      walletAddress: W1,
+      checkedAtIso: new Date(T0 - 15 * DAY_MS).toISOString(),
+    });
+    await seedMember(database, {
+      username: "bob",
+      status: "unbound",
+      checkedAtIso: new Date(T0 - 8 * DAY_MS).toISOString(),
+    });
+    await seedMember(database, {
+      username: "carol",
+      status: "bound",
+      walletAddress: W2,
+      checkedAtIso: new Date(T0 - 15 * DAY_MS).toISOString(),
+    });
+    await seedMember(database, {
+      username: "dave",
+      status: "bound",
+      walletAddress: W3,
+      checkedAtIso: new Date(T0 - 15 * DAY_MS).toISOString(),
+    });
+    await seedMember(database, {
+      username: "fresh",
+      status: "bound",
+      walletAddress: W5,
+      checkedAtIso: new Date(T0 - 2 * DAY_MS).toISOString(),
+      attempts: 1,
+    });
+
+    const { fetchImpl, calls } = makeFetch((url) => {
+      // alice changed wallet W1 -> W4.
+      if (url.endsWith("/member/alice")) return htmlResponse(memberHtml("alice", W4));
+      // bob went from unbound to bound with W1 (alice's old wallet).
+      if (url.endsWith("/member/bob")) return htmlResponse(memberHtml("bob", W1));
+      // carol kept the same wallet.
+      if (url.endsWith("/member/carol")) return htmlResponse(memberHtml("carol", W2));
+      // dave removed the binding.
+      if (url.endsWith("/member/dave")) return htmlResponse(memberHtml("dave", null));
+      if (url.endsWith("/member/fresh")) throw new Error("fresh member must not be refetched");
+      return htmlResponse("nope", 404);
+    });
+
+    const sleeps: number[] = [];
+    const env: CrawlEnv = { V2EX_CRAWL_BATCH_SIZE: "10", V2EX_CRAWL_DELAY_MS: "1000" };
+    const result = await runCrawlBatch(database, {
+      env,
+      nowMs: T0,
+      fetchImpl,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+      random: () => 0,
+    });
+
+    expect(result.ran).toBe(true);
+    expect(result.requeued).toBe(4);
+    expect(result.checked.map((item) => [item.username, item.status, item.walletAddress])).toEqual([
+      ["alice", "bound", W4],
+      ["bob", "bound", W1],
+      ["carol", "bound", W2],
+      ["dave", "unbound", null],
+    ]);
+    expect(result.counts).toEqual({ bound: 3, unbound: 1, failed: 0 });
+    expect(result.pendingRemaining).toBe(0);
+    expect(sleeps).toEqual([1000, 1000, 1000]);
+    expect(calls.map((call) => call.url.split("/member/")[1]).sort()).toEqual([
+      "alice",
+      "bob",
+      "carol",
+      "dave",
+    ]);
+
+    // Mappings reflect the new bindings; stale own mappings were removed.
+    const wallets = await loadBoundWalletMap(database);
+    expect(wallets.get(W1)).toBe("bob");
+    expect(wallets.get(W2)).toBe("carol");
+    expect(wallets.get(W4)).toBe("alice");
+    expect(wallets.has(W3)).toBe(false);
+    expect(wallets.get(W5)).toBe("fresh");
+    expect(wallets.size).toBe(4);
+
+    const { results: rows } = await database
+      .prepare(
+        `SELECT username, status, wallet_address, attempts, checked_at
+         FROM v2ex_wallet_crawl_members ORDER BY username`,
+      )
+      .all<{
+        username: string;
+        status: string;
+        wallet_address: string | null;
+        attempts: number;
+        checked_at: string | null;
+      }>();
+    const byName = Object.fromEntries(rows.map((row) => [row.username, row]));
+    expect(byName.alice).toMatchObject({ status: "bound", wallet_address: W4, attempts: 1 });
+    expect(byName.bob).toMatchObject({ status: "bound", wallet_address: W1, attempts: 1 });
+    expect(byName.carol).toMatchObject({ status: "bound", wallet_address: W2, attempts: 1 });
+    expect(byName.dave).toMatchObject({ status: "unbound", wallet_address: null, attempts: 1 });
+    expect(byName.alice?.checked_at).toBe(new Date(T0).toISOString());
+    expect(byName.fresh).toMatchObject({
+      status: "bound",
+      wallet_address: W5,
+      attempts: 1,
+      checked_at: new Date(T0 - 2 * DAY_MS).toISOString(),
+    });
+
+    // Immediately after the recheck nothing is stale again.
+    const next = await runCrawlBatch(database, {
+      env,
+      nowMs: T0 + 180_000,
+      fetchImpl,
+      sleep: async () => {},
+      random: () => 0,
+    });
+    expect(next.requeued).toBe(0);
+    expect(next.checked).toEqual([]);
+    expect(next.pendingRemaining).toBe(0);
+  });
+
+  it("leaves another member's mapping untouched when an old wallet was re-bound", async () => {
+    const database = openDb();
+    // New owner bob already wrote W1 -> bob; stale row for alice still says W1.
+    await upsertBoundWallet(database, {
+      walletAddress: W1,
+      username: "bob",
+      nowIso: new Date(T0 - 1 * DAY_MS).toISOString(),
+    });
+    await seedMember(database, {
+      username: "alice",
+      status: "bound",
+      walletAddress: W1,
+      checkedAtIso: new Date(T0 - 20 * DAY_MS).toISOString(),
+    });
+    const { fetchImpl } = makeFetch((url) => {
+      if (url.endsWith("/member/alice")) return htmlResponse(memberHtml("alice", W4));
+      return htmlResponse("nope", 404);
+    });
+    const result = await runCrawlBatch(database, {
+      env: {},
+      nowMs: T0,
+      fetchImpl,
+      sleep: async () => {},
+      random: () => 0,
+    });
+    expect(result.checked).toEqual([
+      { username: "alice", status: "bound", canonicalUsername: "alice", walletAddress: W4 },
+    ]);
+    const wallets = await loadBoundWalletMap(database);
+    expect(wallets.get(W1)).toBe("bob");
+    expect(wallets.get(W4)).toBe("alice");
+  });
+
+  it("can disable rechecking with 0 days", async () => {
+    const database = openDb();
+    await seedMember(database, {
+      username: "old_unbound",
+      status: "unbound",
+      checkedAtIso: new Date(T0 - 100 * DAY_MS).toISOString(),
+    });
+    const { fetchImpl, calls } = makeFetch(() => {
+      throw new Error("disabled recheck must not fetch");
+    });
+    const result = await runCrawlBatch(database, {
+      env: { V2EX_RECHECK_UNBOUND_DAYS: "0" },
+      nowMs: T0,
+      fetchImpl,
+      sleep: async () => {},
+      random: () => 0,
+    });
+    expect(result.requeued).toBe(0);
+    expect(result.checked).toEqual([]);
+    expect(result.pendingRemaining).toBe(0);
+    expect(calls).toHaveLength(0);
+  });
+});
+
 describe("readCrawlConfig", () => {
   it("uses slow defaults well below the V2EX API limit", () => {
     const cfg = readCrawlConfig({});
@@ -605,6 +874,8 @@ describe("readCrawlConfig", () => {
       intervalMs: 180_000,
       batchSize: 3,
       delayMs: 1500,
+      recheckUnboundMs: 7 * DAY_MS,
+      recheckBoundMs: 14 * DAY_MS,
     });
   });
 
@@ -616,6 +887,8 @@ describe("readCrawlConfig", () => {
       V2EX_CRAWL_INTERVAL_SECONDS: "1",
       V2EX_CRAWL_BATCH_SIZE: "99",
       V2EX_CRAWL_DELAY_MS: "1",
+      V2EX_RECHECK_UNBOUND_DAYS: "0",
+      V2EX_RECHECK_BOUND_DAYS: "999",
     });
     expect(cfg.apiToken).toBe("tok");
     expect(cfg.apiBase).toBe("https://api.example.test/v2");
@@ -623,6 +896,8 @@ describe("readCrawlConfig", () => {
     expect(cfg.intervalMs).toBe(30_000);
     expect(cfg.batchSize).toBe(10);
     expect(cfg.delayMs).toBe(500);
+    expect(cfg.recheckUnboundMs).toBe(0);
+    expect(cfg.recheckBoundMs).toBe(365 * DAY_MS);
   });
 
   it("falls back to defaults for non-numeric values", () => {
@@ -630,9 +905,13 @@ describe("readCrawlConfig", () => {
       V2EX_CRAWL_INTERVAL_SECONDS: "abc",
       V2EX_CRAWL_BATCH_SIZE: "",
       V2EX_CRAWL_DELAY_MS: "NaN",
+      V2EX_RECHECK_UNBOUND_DAYS: "abc",
+      V2EX_RECHECK_BOUND_DAYS: "",
     });
     expect(cfg.intervalMs).toBe(180_000);
     expect(cfg.batchSize).toBe(3);
     expect(cfg.delayMs).toBe(1500);
+    expect(cfg.recheckUnboundMs).toBe(7 * DAY_MS);
+    expect(cfg.recheckBoundMs).toBe(14 * DAY_MS);
   });
 });

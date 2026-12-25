@@ -74,23 +74,30 @@ export async function upsertBoundWallet(db: D1DatabaseLike, input: BoundWalletIn
     .run();
 }
 
-/** Remove a stale mapping once a member's wallet changes or is unbound. */
-export async function deleteBoundWallet(
+/**
+ * Remove a stale mapping after a member changes or unbinds their wallet,
+ * but only if the row still belongs to one of the given usernames
+ * (case-insensitive). If the old wallet has since been bound by a different
+ * member, that member's mapping is left untouched.
+ */
+export async function deleteBoundWalletOwnedBy(
   db: D1DatabaseLike,
   walletAddress: string,
-  keepUsername?: string,
+  ownerUsernames: string[],
 ): Promise<void> {
-  if (keepUsername !== undefined) {
+  const seen = new Set<string>();
+  for (const candidate of ownerUsernames) {
+    const username = candidate.trim();
+    const key = username.toLowerCase();
+    if (!username || seen.has(key)) continue;
+    seen.add(key);
     await db
-      .prepare("DELETE FROM v2ex_bound_wallets WHERE wallet_address = ?1 AND username <> ?2")
-      .bind(walletAddress, keepUsername)
+      .prepare(
+        "DELETE FROM v2ex_bound_wallets WHERE wallet_address = ?1 AND lower(username) = lower(?2)",
+      )
+      .bind(walletAddress, username)
       .run();
-    return;
   }
-  await db
-    .prepare("DELETE FROM v2ex_bound_wallets WHERE wallet_address = ?1")
-    .bind(walletAddress)
-    .run();
 }
 
 // ---------------------------------------------------------------------------
@@ -181,6 +188,35 @@ export async function markMemberChecked(
       update.username,
     )
     .run();
+}
+
+export interface StaleRequeueCutoffs {
+  /** Recheck `unbound` members checked at or before this ISO timestamp. */
+  unboundCutoffIso: string;
+  /** Recheck `bound` members checked at or before this ISO timestamp. */
+  boundCutoffIso: string;
+}
+
+/**
+ * Move stale `unbound` / `bound` members back to `pending` so the slow crawl
+ * notices bindings added later or wallets that were changed / removed.
+ * Returns the number of rows requeued. Empty cutoffs disable that bucket.
+ */
+export async function requeueStaleMembers(
+  db: D1DatabaseLike,
+  cutoffs: StaleRequeueCutoffs,
+  nowIso: string,
+): Promise<number> {
+  const result = await db
+    .prepare(
+      `UPDATE v2ex_wallet_crawl_members
+       SET status = 'pending', attempts = 0, last_error = NULL, updated_at = ?1
+       WHERE (status = 'unbound' AND ?2 <> '' AND checked_at IS NOT NULL AND checked_at <= ?2)
+          OR (status = 'bound' AND ?3 <> '' AND checked_at IS NOT NULL AND checked_at <= ?3)`,
+    )
+    .bind(nowIso, cutoffs.unboundCutoffIso, cutoffs.boundCutoffIso)
+    .run();
+  return result.meta?.changes ?? 0;
 }
 
 // ---------------------------------------------------------------------------

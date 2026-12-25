@@ -82,6 +82,8 @@ npm run dev:mock
 | `V2EX_CRAWL_INTERVAL_SECONDS` | `180` | 两次爬取批次的最小间隔秒数（30–3600） |
 | `V2EX_CRAWL_BATCH_SIZE` | `3` | 每批检查的成员主页数（1–10） |
 | `V2EX_CRAWL_DELAY_MS` | `1500` | 同一批内成员主页请求之间的间隔毫秒数（500–10000） |
+| `V2EX_RECHECK_UNBOUND_DAYS` | `7` | 已检查为未绑定的用户多少天后重新入队复查，以发现后来新增的绑定（1–365，`0` 关闭） |
+| `V2EX_RECHECK_BOUND_DAYS` | `14` | 已绑定用户多少天后重新入队复查，以发现换绑或解绑（1–365，`0` 关闭） |
 | `V2EX_API_BASE` / `V2EX_MEMBER_BASE` | `https://edge.v2ex.com/api/v2` / `https://edge.v2ex.com` | 可选：覆盖 V2EX API 2.0 与成员主页地址（一般无需修改） |
 
 > 本地运行 `npm run dev` 时，`next.config.ts` 通过 `initOpenNextCloudflareForDev()` 把 `wrangler.jsonc` 里的 D1 绑定 `DB` 接入 `next dev`（数据保存在 `.wrangler/state/v3`，与 `wrangler d1 ... --local` 共用）。首次使用先执行 `npx wrangler d1 migrations apply DB --local`。`MARKET_DATA_MODE=mock` 时不会触发任何 V2EX 爬取。
@@ -158,9 +160,10 @@ npm run cf:build && npx wrangler dev
 
 1. **发现用户名**：带 `V2EX_API_TOKEN` 调用 V2EX API 2.0 的 `GET /nodes/solana/topics?p=N`（Solana 节点话题，优先）与 `GET /topics/latest?p=N` 交替翻页，收集话题作者 `member.username` 与最后回复者 `last_reply_by`，新用户名写入队列表（`INSERT OR IGNORE`，不重复）。只有当待检查队列少于 12 人时才发起发现请求。
 2. **慢速检查主页**：每批最多取 `V2EX_CRAWL_BATCH_SIZE`（默认 3）个 `pending` 用户，按优先级（Solana 节点用户优先）与入队先后排队；依次请求 `https://edge.v2ex.com/member/{username}`，每次请求间隔 `V2EX_CRAWL_DELAY_MS`（默认 1.5 秒，另加 0–400ms 抖动）。
-3. **解析与入库**：成员主页 HTML 中若存在 `const address = "<base58>"`，视为已绑定：把 `wallet_address → username` 写入 `v2ex_bound_wallets`，用户标记 `bound`；否则标记 `unbound`。若主页没有成员页标记（例如人机验证/拦截页），不计为未绑定，而是记录失败并退避后重试；连续 3 次失败标记 `failed` 不再重试。若用户更换或解绑钱包，会同步删除旧映射。
-4. **触发方式**：正常请求 `GET /api/market` 时，若 D1 可用且不是演示模式，会通过 `waitUntil` 顺带尝试运行一批（不阻塞响应）；也可用 `POST /api/v2ex-wallets/crawl` 手动触发（受 `V2EX_CRAWL_SECRET` 保护）。
-5. **匹配展示**：`/api/market` 与首屏 SSR 读取 D1 映射（进程内缓存 60 秒），用钱包地址精确匹配三榜条目；匹配成功时给 `TraderRankEntry` 加上 `v2exUsername`，页面行内显示 V2EX 用户名（可跳转 V2EX 主页）并保留缩略地址 / 复制 / Solscan 链接；未匹配时展示方式不变。
+3. **解析与入库**：成员主页 HTML 中若存在 `const address = "<base58>"`，视为已绑定：把 `wallet_address → username` 写入 `v2ex_bound_wallets`，用户标记 `bound`；否则标记 `unbound`。若主页没有成员页标记（例如人机验证/拦截页），不计为未绑定，而是记录失败并退避后重试；连续 3 次失败标记 `failed` 不再重试。若用户**更换钱包**：写入新映射并删除该用户旧钱包的映射（只删仍属于该用户名的旧行，不误删已被其他用户绑定的钱包）；若用户**解绑**：删除其旧映射。检查失败时保留原有映射不变。
+4. **定期复查（后续变更）**：每批开始前，把到期的历史结果重新置为 `pending`：**`unbound` 默认 7 天后复查**（期间绑定了钱包就会被发现并补上映射），**`bound` 默认 14 天后复查**（发现换绑、解绑或确认未变）；分别可用 `V2EX_RECHECK_UNBOUND_DAYS` / `V2EX_RECHECK_BOUND_DAYS` 调整或设为 `0` 关闭。复查与初次检查共用同一队列、优先级与限流额度（仍是每小时约 60 个主页），`failed` 不会自动复查。
+5. **触发方式**：正常请求 `GET /api/market` 时，若 D1 可用且不是演示模式，会通过 `waitUntil` 顺带尝试运行一批（不阻塞响应）；也可用 `POST /api/v2ex-wallets/crawl` 手动触发（受 `V2EX_CRAWL_SECRET` 保护）。
+6. **匹配展示**：`/api/market` 与首屏 SSR 读取 D1 映射（进程内缓存 60 秒），用钱包地址精确匹配三榜条目；匹配成功时给 `TraderRankEntry` 加上 `v2exUsername`，页面行内显示 V2EX 用户名（可跳转 V2EX 主页）并保留缩略地址 / 复制 / Solscan 链接；未匹配时展示方式不变。
 
 ### 限流与礼貌策略
 
@@ -236,6 +239,7 @@ V2EX API 2.0 限制为 **600 次/小时/IP**，默认配置远低于上限：
 ```jsonc
 {
   "ran": true,
+  "requeued": 0, // 本批因到期而重新入队复查的 bound / unbound 用户数
   "discovery": { "source": "solana-node", "page": 1, "usernamesFound": 4, "queued": 4 },
   "checked": [
     { "username": "alice", "status": "bound", "canonicalUsername": "alice", "walletAddress": "…" },
@@ -246,7 +250,7 @@ V2EX API 2.0 限制为 **600 次/小时/IP**，默认配置远低于上限：
 }
 ```
 
-- 冷却中：`200` 且 `{ "ran": false, "reason": "cooldown", "checked": [], "counts": { "bound": 0, "unbound": 0, "failed": 0 }, "pendingRemaining": 2 }`；退避中 `reason` 为 `"member-backoff"` 并带 `backoffUntil`。`discovery.skipped` 可能为 `missing-token` / `api-backoff` / `api-error`。
+- 冷却中：`200` 且 `{ "ran": false, "reason": "cooldown", "requeued": 0, "checked": [], "counts": { "bound": 0, "unbound": 0, "failed": 0 }, "pendingRemaining": 2 }`；退避中 `reason` 为 `"member-backoff"` 并带 `backoffUntil`。`discovery.skipped` 可能为 `missing-token` / `api-backoff` / `api-error`。
 - 未授权 `401`；D1 绑定不可用 `503`；执行异常 `500`。所有响应 `Cache-Control: no-store`。
 
 ### `GET /api/health`
@@ -310,7 +314,7 @@ npm run typecheck
 npm test
 ```
 
-当前包含 11 个测试文件、94 条用例，覆盖：GeckoTerminal `/trades` 解析与脏数据过滤、龙虎榜聚合与三榜排序 / 并列规则 / 截断、DexScreener 主池选择、Kraken / Coinbase 价格解析、各模块独立降级、stale-on-error 缓存与差异化 TTL、演示数据、格式化与北京时间换算；以及 V2EX 成员主页 / 话题解析、绑定钱包匹配、基于真实迁移 SQL 的内存 D1 爬取器集成测试（发现队列、慢速间隔、冷却占位、API 配额保护、401/403/429 退避、失败重试上限）。
+当前包含 11 个测试文件、98 条用例，覆盖：GeckoTerminal `/trades` 解析与脏数据过滤、龙虎榜聚合与三榜排序 / 并列规则 / 截断、DexScreener 主池选择、Kraken / Coinbase 价格解析、各模块独立降级、stale-on-error 缓存与差异化 TTL、演示数据、格式化与北京时间换算；以及 V2EX 成员主页 / 话题解析、绑定钱包匹配、基于真实迁移 SQL 的内存 D1 爬取器集成测试（发现队列、慢速间隔、冷却占位、API 配额保护、401/403/429 退避、失败重试上限、到期复查与换绑/解绑/新绑定更新）。
 
 > `vitest.config.ts` 中设置了 `pool: "vmThreads"`：在当前 Windows + Node 26 环境下，默认 worker 池会在启动测试时失败（`Cannot read properties of undefined (reading 'config')`）。如在 Linux / macOS / CI 上运行，可保留该配置或按需改回默认池。
 
@@ -321,7 +325,7 @@ npm test
 - 榜单按钱包地址聚合，同一实体可能使用多个钱包；不代表全部链上交易。
 - 刷新方式为 30 秒轮询，不是 WebSocket 实时推送；链上 DEX 价格可能与中心化交易所存在偏差。
 - 演示数据仅用于本地预览，生产环境强制禁用（演示模式下用 `demo_whale` 等假用户名预览展示效果，不来自真实用户）。
-- V2EX 绑定钱包识别仅覆盖通过 API 2.0 话题发现到的用户，无法穷举全站；新绑定或更换绑定需要等用户被发现并排队检查后才会反映到龙虎榜。检查频率刻意压低（约 60 个主页/小时），队列较长时会有延迟。
+- V2EX 绑定钱包识别仅覆盖通过 API 2.0 话题发现到的用户，无法穷举全站；新绑定或更换绑定要等用户被发现并排队检查后才会反映到龙虎榜。已检查用户会定期复查（未绑定 7 天、已绑定 14 天，可配置），所以从「无绑定 → 绑定」或换绑/解绑到映射更新最长约需 7 / 14 天再加上排队时间；检查频率刻意压低（约 60 个主页/小时）。
 - 龙虎榜与 V2EX 用户名是地址精确匹配的关系，不保证同一实体只使用一个钱包；若 V2EX 调整成员主页结构或加强访问限制，爬取会自动退避并保留已有映射。
 
 ## 免责声明

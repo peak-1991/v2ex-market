@@ -3,11 +3,12 @@ import { parseMemberPage, parseTopicsPayload } from "./parse";
 import {
   claimCrawlSlot,
   countPendingMembers,
-  deleteBoundWallet,
+  deleteBoundWalletOwnedBy,
   getState,
   markMemberChecked,
   pickMembersToCheck,
   queueMembers,
+  requeueStaleMembers,
   setState,
   upsertBoundWallet,
   type MemberCandidate,
@@ -37,6 +38,8 @@ export const DEFAULT_MEMBER_BASE = "https://edge.v2ex.com";
 export const DEFAULT_INTERVAL_SECONDS = 180;
 export const DEFAULT_BATCH_SIZE = 3;
 export const DEFAULT_DELAY_MS = 1500;
+export const DEFAULT_RECHECK_UNBOUND_DAYS = 7;
+export const DEFAULT_RECHECK_BOUND_DAYS = 14;
 export const MAX_BATCH_SIZE = 10;
 export const MAX_MEMBER_ATTEMPTS = 3;
 export const SOLANA_NODE_MAX_PAGES = 44;
@@ -57,6 +60,10 @@ export interface CrawlConfig {
   intervalMs: number;
   batchSize: number;
   delayMs: number;
+  /** Recheck `unbound` members after this many ms (0 disables). */
+  recheckUnboundMs: number;
+  /** Recheck `bound` members after this many ms (0 disables). */
+  recheckBoundMs: number;
 }
 
 export interface CrawlOptions {
@@ -94,6 +101,8 @@ export interface CrawlResult {
   ran: boolean;
   reason?: "cooldown" | "member-backoff";
   backoffUntil?: string;
+  /** Stale `unbound` / `bound` members moved back to `pending` this run. */
+  requeued: number;
   discovery?: DiscoveryResult;
   checked: MemberCheckResult[];
   counts: {
@@ -125,6 +134,11 @@ export function readCrawlConfig(env: CrawlEnv = process.env): CrawlConfig {
     intervalMs: readInt(env, "V2EX_CRAWL_INTERVAL_SECONDS", DEFAULT_INTERVAL_SECONDS, 30, 3600) * 1000,
     batchSize: readInt(env, "V2EX_CRAWL_BATCH_SIZE", DEFAULT_BATCH_SIZE, 1, MAX_BATCH_SIZE),
     delayMs: readInt(env, "V2EX_CRAWL_DELAY_MS", DEFAULT_DELAY_MS, 500, 10_000),
+    recheckUnboundMs:
+      readInt(env, "V2EX_RECHECK_UNBOUND_DAYS", DEFAULT_RECHECK_UNBOUND_DAYS, 0, 365) *
+      86_400_000,
+    recheckBoundMs:
+      readInt(env, "V2EX_RECHECK_BOUND_DAYS", DEFAULT_RECHECK_BOUND_DAYS, 0, 365) * 86_400_000,
   };
 }
 
@@ -375,7 +389,10 @@ async function checkMember(
 
   if (parsed.walletAddress) {
     if (candidate.walletAddress && candidate.walletAddress !== parsed.walletAddress) {
-      await deleteBoundWallet(db, candidate.walletAddress, canonicalUsername);
+      await deleteBoundWalletOwnedBy(db, candidate.walletAddress, [
+        canonicalUsername,
+        candidate.username,
+      ]);
     }
     await upsertBoundWallet(db, {
       walletAddress: parsed.walletAddress,
@@ -399,7 +416,10 @@ async function checkMember(
   }
 
   if (candidate.walletAddress) {
-    await deleteBoundWallet(db, candidate.walletAddress, canonicalUsername);
+    await deleteBoundWalletOwnedBy(db, candidate.walletAddress, [
+      canonicalUsername,
+      candidate.username,
+    ]);
   }
   await markMemberChecked(db, {
     username: candidate.username,
@@ -434,6 +454,7 @@ export async function runCrawlBatch(
       ran: false,
       reason: "member-backoff",
       backoffUntil: new Date(memberBackoff).toISOString(),
+      requeued: 0,
       checked: [],
       counts: emptyCounts(),
       pendingRemaining: await countPendingMembers(db),
@@ -445,6 +466,7 @@ export async function runCrawlBatch(
     return {
       ran: false,
       reason: "cooldown",
+      requeued: 0,
       checked: [],
       counts: emptyCounts(),
       pendingRemaining: await countPendingMembers(db),
@@ -453,10 +475,24 @@ export async function runCrawlBatch(
 
   const result: CrawlResult = {
     ran: true,
+    requeued: 0,
     checked: [],
     counts: emptyCounts(),
     pendingRemaining: 0,
   };
+
+  // Re-check members whose binding result is stale: `unbound` users may have
+  // bound a wallet since, and `bound` users may have changed/removed theirs.
+  result.requeued = await requeueStaleMembers(
+    db,
+    {
+      unboundCutoffIso:
+        cfg.recheckUnboundMs > 0 ? new Date(nowMs - cfg.recheckUnboundMs).toISOString() : "",
+      boundCutoffIso:
+        cfg.recheckBoundMs > 0 ? new Date(nowMs - cfg.recheckBoundMs).toISOString() : "",
+    },
+    nowIso,
+  );
 
   let pending = await countPendingMembers(db);
   if (pending < DISCOVER_PENDING_THRESHOLD) {
