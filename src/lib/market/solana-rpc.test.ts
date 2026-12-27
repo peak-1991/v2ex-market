@@ -2,9 +2,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { SOL_MINT } from "./config";
 import {
   clearRpcNodeCooldowns,
+  deriveAssociatedTokenAddress,
   fetchPoolSignatures,
   fetchPoolTransactions,
+  fetchV2exTokenBalance,
   parsePoolTradeTransaction,
+  parseTokenAccountInfo,
   type PoolSignature,
   type RpcTransactionResult,
 } from "./solana-rpc";
@@ -265,6 +268,102 @@ describe("fetchPoolSignatures", () => {
       fetchPoolSignatures(POOL, { rpcUrls, fetchImpl: fetchMock as unknown as typeof fetch }),
     ).rejects.toThrow(/限流冷却中/);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("fetchV2exTokenBalance", () => {
+  const OWNER = "4DmZnXBzRzZpHmRhDSyGzZrMStPkw7DzpzwuC9X2w6AR";
+  const OWNER_ATA = "9NdkVjMfeoVcXWhFCtAR3xt77FnzgZAsP87ihrLz9j4Z";
+
+  function parsedInfo(mint: string, tokenAmount: Record<string, unknown>) {
+    return { data: { parsed: { info: { mint, tokenAmount } } } };
+  }
+
+  it("derives the canonical associated token account for an owner and mint", async () => {
+    await expect(deriveAssociatedTokenAddress(OWNER, MINT)).resolves.toBe(OWNER_ATA);
+  });
+
+  it("extracts the UI token amount for the mint and ignores other mints", () => {
+    expect(
+      parseTokenAccountInfo(
+        {
+          value: parsedInfo(MINT, { amount: "1234500000000", decimals: 6, uiAmount: 1_234_500 }),
+        },
+        MINT,
+      ),
+    ).toBe(1_234_500);
+    expect(
+      parseTokenAccountInfo(
+        { value: parsedInfo("OtherMint", { amount: "999000000", decimals: 6, uiAmount: 999 }) },
+        MINT,
+      ),
+    ).toBe(0);
+    expect(parseTokenAccountInfo({ value: null }, MINT)).toBe(0);
+    expect(parseTokenAccountInfo(null, MINT)).toBe(0);
+    expect(parseTokenAccountInfo({ value: { data: ["raw", "base64"] } }, MINT)).toBe(0);
+  });
+
+  it("falls back to uiAmountString and raw amount / decimals", () => {
+    expect(
+      parseTokenAccountInfo(
+        { value: parsedInfo(MINT, { amount: "1250000", decimals: 6, uiAmount: null, uiAmountString: "1.25" }) },
+        MINT,
+      ),
+    ).toBe(1.25);
+    expect(
+      parseTokenAccountInfo(
+        { value: parsedInfo(MINT, { amount: "3000000", decimals: 6 }) },
+        MINT,
+      ),
+    ).toBe(3);
+  });
+
+  it("calls getAccountInfo for the derived ATA with jsonParsed encoding", async () => {
+    const calls: { url: string; body: { method: string; params: unknown[] } }[] = [];
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url: String(input), body: JSON.parse(String(init?.body)) });
+      return Response.json({
+        jsonrpc: "2.0",
+        id: 1,
+        result: {
+          context: { slot: 1 },
+          value: parsedInfo(MINT, {
+            amount: "1234500000000",
+            decimals: 6,
+            uiAmount: 1_234_500,
+            uiAmountString: "1234500",
+          }),
+        },
+      });
+    }) as typeof fetch;
+
+    const balance = await fetchV2exTokenBalance(OWNER, MINT, {
+      rpcUrls: ["https://rpc-one.example"],
+      fetchImpl,
+    });
+
+    expect(balance).toBe(1_234_500);
+    expect(calls[0]?.url).toBe("https://rpc-one.example");
+    expect(calls[0]?.body).toMatchObject({
+      method: "getAccountInfo",
+      params: [OWNER_ATA, { encoding: "jsonParsed", commitment: "finalized" }],
+    });
+  });
+
+  it("returns 0 when the owner has no token account", async () => {
+    const fetchImpl = (async () =>
+      Response.json({
+        jsonrpc: "2.0",
+        id: 1,
+        result: { context: { slot: 1 }, value: null },
+      })) as typeof fetch;
+
+    await expect(
+      fetchV2exTokenBalance(OWNER, MINT, {
+        rpcUrls: ["https://rpc-one.example"],
+        fetchImpl,
+      }),
+    ).resolves.toBe(0);
   });
 });
 

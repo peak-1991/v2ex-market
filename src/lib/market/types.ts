@@ -134,18 +134,66 @@ export interface Leaderboard {
   source: ProviderId;
 }
 
+/**
+ * One bound V2EX wallet on the $V2EX holder leaderboard.
+ * Only wallets present in the D1 bound-wallet mapping are listed.
+ */
+export interface HolderRankEntry {
+  /** 1-based position by current $V2EX balance. */
+  rank: number;
+  address: string;
+  /** V2EX username the wallet is bound to. */
+  username: string;
+  /** Current $V2EX token balance (UI amount). */
+  tokenAmount: number;
+  /** Current USD value of the balance. */
+  valueUsd: number;
+  /** Current SOL value of the balance (null when the SOL price is unknown). */
+  valueSol: number | null;
+}
+
+/** Top $V2EX holders among V2EX bound wallets. */
+export interface HolderLeaderboard {
+  /** Maximum number of wallets kept on the board. */
+  limit: number;
+  /**
+   * The 08:00 Beijing boundary this daily snapshot is cut at (ISO 8601).
+   * Ranking and token amounts are fixed at settlement; USD / SOL values are
+   * scaled with the current prices on read.
+   */
+  asOf: string;
+  /** True when the board comes from the daily 08:00 snapshot. */
+  daily: boolean;
+  /** Wallets bound to a V2EX account in D1. */
+  boundWalletCount: number;
+  /** Bound wallets with a known positive $V2EX balance. */
+  holderCount: number;
+  /** Sum of $V2EX held by all bound wallets with a known balance. */
+  totalTokenAmount: number;
+  /** Current USD value of totalTokenAmount. */
+  totalValueUsd: number;
+  /** Most recent successful balance refresh included in this snapshot (ISO 8601), or null. */
+  updatedAt: string | null;
+  entries: HolderRankEntry[];
+  source: ProviderId;
+}
+
 export interface SnapshotSources {
   overview: ProviderId;
   solana: ProviderId | null;
   /** Provider for SOL 24h change and market cap (may differ from spot price). */
   solanaStats: ProviderId | null;
   leaderboard: ProviderId | null;
+  /** Provider for the bound-wallet $V2EX holdings board. */
+  holders: ProviderId | null;
 }
 
 export interface MarketSnapshot {
   token: TokenOverview;
   solana: SolanaPrice | null;
   leaderboard: Leaderboard | null;
+  /** Top $V2EX holders among V2EX-bound wallets, from D1 balance cache. */
+  holders: HolderLeaderboard | null;
   meta: {
     generatedAt: string;
     /** Leaderboard window this snapshot was requested for. */

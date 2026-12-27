@@ -48,6 +48,7 @@ export async function GET(request: Request) {
           snapshot.meta.sources.solana,
           snapshot.meta.sources.solanaStats,
           snapshot.meta.sources.leaderboard,
+          snapshot.meta.sources.holders,
         ].filter(Boolean),
       ),
     ].join(",");

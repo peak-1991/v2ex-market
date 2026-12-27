@@ -35,6 +35,7 @@ describe("getMockSnapshot", () => {
       solana: "mock",
       solanaStats: "mock",
       leaderboard: "mock",
+      holders: "mock",
     });
     expect(first.meta.warnings[0]).toContain("演示数据");
   });
@@ -118,6 +119,41 @@ describe("getMockSnapshot", () => {
     expect(board.byVolume).toHaveLength(10);
   });
 
+  it("builds a demo holder board among bound V2EX wallets", () => {
+    const snapshot = getMockSnapshot(NOW_MS);
+    const holders = snapshot.holders;
+    expect(holders).not.toBeNull();
+    if (!holders) return;
+    expect(holders.source).toBe("mock");
+    expect(holders.limit).toBe(10);
+    expect(holders.asOf).toBe("2026-12-25T00:00:00.000Z");
+    expect(holders.daily).toBe(true);
+    expect(holders.entries).toHaveLength(10);
+    expect(holders.boundWalletCount).toBe(10);
+    expect(holders.holderCount).toBe(10);
+    expect(holders.updatedAt).toBe(new Date(NOW_MS).toISOString());
+    for (let i = 0; i < holders.entries.length; i += 1) {
+      const entry = holders.entries[i]!;
+      expect(entry.rank).toBe(i + 1);
+      expect(entry.username).toBeTruthy();
+      expect(entry.address).toHaveLength(44);
+      expect(entry.tokenAmount).toBeGreaterThan(0);
+      expect(entry.valueUsd).toBeCloseTo(entry.tokenAmount * snapshot.token.priceUsd, 8);
+      expect(entry.valueSol).toBeCloseTo(entry.tokenAmount * (snapshot.token.priceSol ?? 0), 12);
+      if (i > 0) {
+        expect(holders.entries[i - 1]!.tokenAmount).toBeGreaterThanOrEqual(entry.tokenAmount);
+      }
+    }
+    expect(holders.totalTokenAmount).toBeCloseTo(
+      holders.entries.reduce((sum, entry) => sum + entry.tokenAmount, 0),
+      6,
+    );
+    expect(holders.totalValueUsd).toBeCloseTo(
+      holders.totalTokenAmount * snapshot.token.priceUsd,
+      6,
+    );
+  });
+
   it("keeps token stats consistent with the leaderboard", () => {
     const snapshot = getMockSnapshot(NOW_MS);
     const board = snapshot.leaderboard;
@@ -157,6 +193,7 @@ describe("getRuntimeConfig", () => {
         "https://api.mainnet-beta.solana.com",
       ],
       rpcBatchSize: 25,
+      holderBatchSize: 10,
     });
   });
 
@@ -164,12 +201,15 @@ describe("getRuntimeConfig", () => {
     vi.stubEnv("MARKET_DATA_MODE", "");
     vi.stubEnv("SOLANA_RPC_URLS", " https://rpc-a.example , https://rpc-b.example , not-a-url ");
     vi.stubEnv("SOLANA_RPC_BATCH_SIZE", "999");
+    vi.stubEnv("SOLANA_HOLDER_BATCH_SIZE", "999");
     const cfg = getRuntimeConfig();
     expect(cfg.rpcUrls).toEqual(["https://rpc-a.example", "https://rpc-b.example"]);
     expect(cfg.rpcBatchSize).toBe(40);
+    expect(cfg.holderBatchSize).toBe(30);
 
     vi.stubEnv("SOLANA_RPC_URLS", "   ");
     vi.stubEnv("SOLANA_RPC_BATCH_SIZE", "0");
+    vi.stubEnv("SOLANA_HOLDER_BATCH_SIZE", "0");
     const fallback = getRuntimeConfig();
     expect(fallback.rpcUrls).toEqual([
       "https://api.zan.top/solana-mainnet",
@@ -177,5 +217,6 @@ describe("getRuntimeConfig", () => {
       "https://api.mainnet-beta.solana.com",
     ]);
     expect(fallback.rpcBatchSize).toBe(1);
+    expect(fallback.holderBatchSize).toBe(1);
   });
 });

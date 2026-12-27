@@ -2,6 +2,7 @@ import { dailySnapshotBoundarySec, getLeaderboardRange, getRuntimeConfig } from 
 import type { RawTrade } from "./geckoterminal";
 import { buildLeaderboard } from "./leaderboard";
 import type {
+  HolderLeaderboard,
   LeaderboardRangeKey,
   MarketSnapshot,
   TokenOverview,
@@ -106,6 +107,63 @@ function generateMockTrades(nowSec: number): RawTrade[] {
   return trades;
 }
 
+const MOCK_HOLDER_NAMES = [
+  "demo_whale",
+  "demo_holder_02",
+  "demo_holder_03",
+  "demo_holder_04",
+  "demo_holder_05",
+  "demo_holder_06",
+  "demo_holder_07",
+  "demo_holder_08",
+  "demo_holder_09",
+  "demo_holder_10",
+];
+
+const MOCK_HOLDER_AMOUNTS = [
+  68_420_133.5,
+  41_256_789.25,
+  30_118_420.8,
+  21_004_567.13,
+  15_632_901.6,
+  9_876_543.21,
+  7_654_321.09,
+  5_432_198.76,
+  3_210_987.65,
+  1_987_654.32,
+];
+
+/** Deterministic demo holders of $V2EX bound to V2EX accounts. */
+function generateMockHolders(
+  nowIso: string,
+  asOf: string,
+  priceUsd: number,
+  priceSol: number,
+): HolderLeaderboard {
+  const rng = mulberry32(hashString("v2ex-mock-holders"));
+  const entries = MOCK_HOLDER_AMOUNTS.map((tokenAmount, index) => ({
+    rank: index + 1,
+    address: mockAddress(rng),
+    username: MOCK_HOLDER_NAMES[index] ?? `demo_holder_${index + 1}`,
+    tokenAmount,
+    valueUsd: tokenAmount * priceUsd,
+    valueSol: tokenAmount * priceSol,
+  }));
+  const totalTokenAmount = entries.reduce((sum, entry) => sum + entry.tokenAmount, 0);
+  return {
+    limit: 10,
+    asOf,
+    daily: true,
+    boundWalletCount: entries.length,
+    holderCount: entries.length,
+    totalTokenAmount,
+    totalValueUsd: totalTokenAmount * priceUsd,
+    updatedAt: nowIso,
+    entries,
+    source: "mock",
+  };
+}
+
 /** Deterministic demo snapshot for local UI preview only. */
 export function getMockSnapshot(
   nowMs = Date.now(),
@@ -115,6 +173,7 @@ export function getMockSnapshot(
   const range = getLeaderboardRange(rangeKey);
   const nowSec = Math.floor(nowMs / 1000) || MOCK_NOW_FALLBACK;
   const nowIso = new Date(nowSec * 1000).toISOString();
+  const asOf = new Date(dailySnapshotBoundarySec(nowSec * 1000) * 1000).toISOString();
   const priceSol = MOCK_PRICE / MOCK_SOL_PRICE;
 
   const trades = generateMockTrades(nowSec);
@@ -126,7 +185,7 @@ export function getMockSnapshot(
     windowKey: range.key,
     windowLabel: range.label,
     windowSeconds: range.seconds,
-    asOf: new Date(dailySnapshotBoundarySec(nowSec * 1000) * 1000).toISOString(),
+    asOf,
     daily: true,
   });
 
@@ -206,6 +265,7 @@ export function getMockSnapshot(
       marketCapUsd: MOCK_SOL_MARKET_CAP_USD,
     },
     leaderboard,
+    holders: generateMockHolders(nowIso, asOf, MOCK_PRICE, priceSol),
     meta: {
       generatedAt: nowIso,
       leaderboardRange: range.key,
@@ -214,6 +274,7 @@ export function getMockSnapshot(
         solana: "mock",
         solanaStats: "mock",
         leaderboard: "mock",
+        holders: "mock",
       },
       warnings: ["当前为本地演示数据（MARKET_DATA_MODE=mock），不代表真实行情。"],
       mock: true,

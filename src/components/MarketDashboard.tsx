@@ -24,12 +24,14 @@ import {
   formatShortDateTime,
   formatSignedUsd,
   formatSolPrice,
+  formatTokenBalance,
   formatTraderUsd,
   providerLabel,
   shortAddress,
 } from "@/lib/format";
 import type {
   ApiErrorBody,
+  HolderLeaderboard,
   Leaderboard,
   LeaderboardRangeKey,
   MarketSnapshot,
@@ -364,6 +366,7 @@ function PageFooter({ snapshot }: { snapshot: MarketSnapshot | null }) {
     snapshot?.meta.sources.solana,
     snapshot?.meta.sources.solanaStats,
     snapshot?.meta.sources.leaderboard,
+    snapshot?.meta.sources.holders,
   ].filter((id): id is ProviderId => Boolean(id));
   const sources = [...new Set(ids)].map(providerLabel);
 
@@ -378,7 +381,8 @@ function PageFooter({ snapshot }: { snapshot: MarketSnapshot | null }) {
           ? `本次数据来源：${sources.join(" · ")}。`
           : "数据来源：Solana 公共 RPC（主池链上逐笔成交）、Jupiter（$V2EX 与 SOL 价格、24h 涨跌与市值）、Kraken / Coinbase（SOL 价格兜底）、CoinPaprika（SOL 24h 指标兜底）。"}
         龙虎榜统计主池成交并按交易钱包地址聚合：近 24 小时 / 7 天 / 1 个月三个区间均为每日北京时间
-        08:00 统计一次的快照；价格与 SOL 指标每 30 秒刷新，时间均为北京时间（UTC+8）。
+        08:00 统计一次的快照；V2EX 持有龙虎榜只统计已绑定钱包的 $V2EX 余额，同样为每日 08:00
+        统计一次的快照（余额由后台定时刷新）；价格与 SOL 指标每 30 秒刷新，时间均为北京时间（UTC+8）。
       </p>
       <p>本页面不提供投资建议，数字资产价格波动较大，请自行研究并注意风险。</p>
     </footer>
@@ -829,6 +833,231 @@ function LeaderboardSection({
   );
 }
 
+function HoldersSection({
+  holders,
+  mock,
+  isValidating,
+  onRetry,
+}: {
+  holders: HolderLeaderboard | null;
+  mock: boolean;
+  isValidating: boolean;
+  onRetry: () => Promise<void> | void;
+}) {
+  const maxAmount =
+    holders?.entries.reduce((max, entry) => Math.max(max, entry.tokenAmount), 0) ?? 0;
+
+  return (
+    <section className="card leaderboard-card holder-card" aria-labelledby="holders-title">
+      {holders ? (
+        <Badge
+          variant="secondary"
+          className={`absolute -top-2.5 -right-2.5 z-10 gap-1.5 px-2.5 text-[11px] font-semibold ${
+            mock ? "bg-amber-400 text-neutral-900" : "bg-emerald-600 text-white"
+          }`}
+        >
+          <span
+            className={`size-1.5 rounded-full ${mock ? "bg-amber-950" : "bg-emerald-200"}`}
+            aria-hidden="true"
+          />
+          {mock ? "Demo" : "Live"}
+        </Badge>
+      ) : null}
+
+      <div className="leaderboard-head">
+        <div>
+          <span className="eyebrow">V2EX 绑定钱包 · $V2EX 持仓</span>
+          <div className="leaderboard-title-row">
+            <h2 id="holders-title">V2EX 持有龙虎榜</h2>
+            <Badge variant="secondary" className={SOFT_BADGE}>
+              TOP 10
+            </Badge>
+          </div>
+          <p className="leaderboard-desc">
+            仅统计已在 V2EX 绑定 Solana 钱包的地址，按 $V2EX 持有数量取前 10 名；每日北京时间
+            08:00 统计一次，持有金额按当前 $V2EX 价格折算为 USD。
+          </p>
+        </div>
+        {holders ? (
+          <div className="leaderboard-badges">
+            {mock ? (
+              <Badge
+                variant="outline"
+                className="h-6 rounded-full border-[var(--warning-border)] bg-[var(--warning-soft)] px-2.5 text-[11.5px] font-semibold text-[var(--warning)]"
+              >
+                演示数据
+              </Badge>
+            ) : (
+              <Badge variant="secondary" className={SOFT_BADGE}>
+                <ClockIcon size={13} />
+                每日 08:00 统计
+              </Badge>
+            )}
+            <Badge variant="secondary" className={SOFT_BADGE}>
+              数据源 {providerLabel(holders.source)}
+            </Badge>
+          </div>
+        ) : null}
+      </div>
+
+      {holders?.daily && holders.asOf ? (
+        <div className="range-toolbar">
+          <span className="range-hint">
+            每日 08:00 统计 · 本次截至 {formatDateTime(holders.asOf)}（北京时间）
+            {holders.updatedAt
+              ? ` · 余额同步于 ${formatDateTime(holders.updatedAt)}`
+              : ""}
+          </span>
+        </div>
+      ) : null}
+
+      {!holders ? (
+        <div className="leaderboard-unavailable" role="status">
+          <AlertTriangleIcon size={20} />
+          <div>
+            <p>持有龙虎榜数据暂不可用</p>
+            <p className="leaderboard-unavailable-hint">
+              需要 D1 保存的每日 08:00 持有快照，当前价格不受影响，榜单会自动重试。
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="default"
+            className="ml-auto"
+            onClick={onRetry}
+            disabled={isValidating}
+          >
+            <RefreshIcon className={isValidating ? "spin" : undefined} />
+            {isValidating ? "正在重试…" : "重试"}
+          </Button>
+        </div>
+      ) : (
+        <>
+          <div className="lb-summary lb-summary-3">
+            <div className="lb-stat">
+              <span className="lb-stat-label">
+                <CoinsIcon size={14} />
+                已绑定钱包
+              </span>
+              <strong className="lb-stat-value">{formatInteger(holders.boundWalletCount)} 个</strong>
+              <span className="lb-stat-hint">V2EX 已绑定 Solana 钱包</span>
+            </div>
+
+            <div className="lb-stat">
+              <span className="lb-stat-label">
+                <ChartIcon size={14} />
+                持仓钱包
+              </span>
+              <strong className="lb-stat-value">{formatInteger(holders.holderCount)} 个</strong>
+              <span className="lb-stat-hint">已同步余额且持有 $V2EX</span>
+            </div>
+
+            <div className="lb-stat">
+              <span className="lb-stat-label">
+                <SwapIcon size={14} />
+                绑定钱包合计持仓
+              </span>
+              <strong
+                className="lb-stat-value"
+                title={`${formatTokenBalance(holders.totalTokenAmount)} $V2EX · ${formatTraderUsd(holders.totalValueUsd)}`}
+              >
+                {formatTraderUsd(holders.totalValueUsd)}
+              </strong>
+              <span className="lb-stat-hint">
+                {formatTokenBalance(holders.totalTokenAmount)} $V2EX
+              </span>
+            </div>
+          </div>
+
+          <div className="board holder-board">
+            <header className="board-head">
+              <span className="board-icon" aria-hidden="true">
+                <CoinsIcon size={17} />
+              </span>
+              <div className="board-titles">
+                <h3>持有 TOP 10</h3>
+                <p>按 $V2EX 持有数量排序（仅 V2EX 绑定钱包 · 每日 08:00 快照）</p>
+              </div>
+            </header>
+
+            {holders.entries.length === 0 ? (
+              <p className="board-empty">
+                暂无可展示的绑定钱包持仓，下一轮每日 08:00 快照统计后会出现在这里。
+              </p>
+            ) : (
+              <ol className="board-list">
+                {holders.entries.map((entry) => {
+                  const width =
+                    maxAmount > 0 ? Math.max(2, (entry.tokenAmount / maxAmount) * 100) : 0;
+                  return (
+                    <li className="board-row" key={entry.address}>
+                      <span
+                        className={`rank-badge${entry.rank <= 3 ? ` rank-${entry.rank}` : ""}`}
+                        aria-label={`第 ${entry.rank} 名`}
+                      >
+                        {entry.rank}
+                      </span>
+                      <div className="board-main">
+                        <div className="board-line">
+                          <span className="board-wallet">
+                            <a
+                              className="trader-username"
+                              href={`https://www.v2ex.com/member/${encodeURIComponent(entry.username)}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              title={`V2EX 用户 ${entry.username} · 钱包 ${entry.address}`}
+                            >
+                              {entry.username}
+                            </a>
+                            <a
+                              className="trader-address holder-address"
+                              href={`https://solscan.io/account/${encodeURIComponent(entry.address)}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              title={`${entry.address} · 在 Solscan 查看`}
+                            >
+                              {shortAddress(entry.address, 4, 4)}
+                            </a>
+                            <CopyButton
+                              value={entry.address}
+                              label="复制钱包地址"
+                              copiedLabel="已复制"
+                              compact
+                              className="copy-row-button"
+                            />
+                          </span>
+                          <strong
+                            className="board-value"
+                            title={`持有 ${formatTokenBalance(entry.tokenAmount)} $V2EX · ${formatTraderUsd(entry.valueUsd)}`}
+                          >
+                            {formatTraderUsd(entry.valueUsd)}
+                          </strong>
+                        </div>
+                        <div className="board-line board-line-sub">
+                          <span className="board-detail">
+                            持有 {formatTokenBalance(entry.tokenAmount)} $V2EX
+                            {entry.valueSol != null
+                              ? ` · ≈ ${formatSolPrice(entry.valueSol)} SOL`
+                              : ""}
+                          </span>
+                        </div>
+                        <span className="board-bar" aria-hidden="true">
+                          <span style={{ width: `${width}%` }} />
+                        </span>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ol>
+            )}
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
 export function MarketDashboard({
   initialSnapshot,
   initialError = null,
@@ -1044,6 +1273,13 @@ export function MarketDashboard({
                 onRetry={handleRefresh}
               />
 
+              <HoldersSection
+                holders={snapshot.holders ?? null}
+                mock={snapshot.meta.mock}
+                isValidating={isValidating}
+                onRetry={handleRefresh}
+              />
+
               {token && links ? (
                 <div className="info-grid">
                   <section className="card info-card" aria-labelledby="method-title">
@@ -1087,6 +1323,12 @@ export function MarketDashboard({
                       <div>
                         <dt>卖出榜</dt>
                         <dd>卖出额，取前 10</dd>
+                      </div>
+                      <div>
+                        <dt>持有榜</dt>
+                        <dd>
+                          仅统计已在 V2EX 绑定 Solana 钱包的地址，按 $V2EX 持有数量取前 10；每日北京时间 08:00 统计一次，持有金额按当前价格折算
+                        </dd>
                       </div>
                       <div>
                         <dt>统计窗口</dt>

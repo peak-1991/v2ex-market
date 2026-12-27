@@ -2439,6 +2439,14 @@ body {
   line-height: 1.15;
 }
 
+.leaderboard-title-row h2 {
+  margin: 0;
+  font-size: clamp(22px, 1vw + 13px, 30px);
+  font-weight: 750;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+}
+
 .leaderboard-desc {
   margin: 6px 0 0;
   max-width: 68ch;
@@ -2510,6 +2518,11 @@ body {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: clamp(8px, 0.8vw, 12px);
+}
+
+/* Holder leaderboard uses three summary tiles instead of four. */
+.lb-summary.lb-summary-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
 .lb-stat {
@@ -2851,6 +2864,19 @@ body {
   color: var(--accent);
 }
 
+/* Holder rows always show the bound wallet's short address (even on phones),
+   since the username is the primary identity there. */
+.holder-address {
+  margin-left: 6px;
+  flex-shrink: 0;
+  font-size: clamp(11px, 0.15vw + 10px, 12px);
+  color: var(--text-tertiary);
+}
+
+.holder-address:hover {
+  color: var(--accent);
+}
+
 /* shadcn ghost Button used as the compact copy action inside a row. */
 .copy-row-button {
   width: 32px;
@@ -2997,6 +3023,10 @@ body {
 
 @media (max-width: 860px) {
   .lb-summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .lb-summary.lb-summary-3 {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }

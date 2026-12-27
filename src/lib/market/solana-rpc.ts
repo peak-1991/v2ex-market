@@ -352,6 +352,211 @@ export interface FetchTransactionsResult {
   failures: { signature: string; error: string }[];
 }
 
+// ---------------------------------------------------------------------------
+// Bound-wallet $V2EX balance (Associated Token Account lookup)
+// ---------------------------------------------------------------------------
+//
+// Free public RPC nodes restrict indexed methods such as
+// `getTokenAccountsByOwner` / `getTokenLargestAccounts` (api.zan.top, the
+// production primary node from Workers egress, answers "not available for
+// unregistered accounts"; publicnode requires a paid token for indexed
+// queries). `getAccountInfo` is allowed everywhere, so each wallet's balance
+// is read from its canonical Associated Token Account (ATA), derived locally
+// via Solana's findProgramAddress (SHA-256 + ed25519 off-curve check). V2EX is
+// a standard SPL Token mint, so every holder's balance lives in that ATA.
+
+const TOKEN_PROGRAM_ID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
+const ASSOCIATED_TOKEN_PROGRAM_ID = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
+const BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+const ED25519_P = (1n << 255n) - 19n;
+const ED25519_D = (modPow(121666n, ED25519_P - 2n, ED25519_P) * (ED25519_P - 121665n)) % ED25519_P;
+
+function modPow(base: bigint, exponent: bigint, modulus: bigint): bigint {
+  let result = 1n;
+  let b = base % modulus;
+  let e = exponent;
+  while (e > 0n) {
+    if (e & 1n) result = (result * b) % modulus;
+    b = (b * b) % modulus;
+    e >>= 1n;
+  }
+  return result;
+}
+
+function base58Decode(value: string): Uint8Array {
+  let num = 0n;
+  for (const char of value) {
+    const digit = BASE58_ALPHABET.indexOf(char);
+    if (digit < 0) throw new Error("无效的 Base58 地址");
+    num = num * 58n + BigInt(digit);
+  }
+  let leadingZeros = 0;
+  for (const char of value) {
+    if (char === "1") leadingZeros += 1;
+    else break;
+  }
+  let bytes: Uint8Array;
+  if (num === 0n) {
+    bytes = new Uint8Array();
+  } else {
+    let hex = num.toString(16);
+    if (hex.length % 2 === 1) hex = `0${hex}`;
+    bytes = new Uint8Array(hex.length / 2);
+    for (let index = 0; index < bytes.length; index += 1) {
+      bytes[index] = Number.parseInt(hex.slice(index * 2, index * 2 + 2), 16);
+    }
+  }
+  const out = new Uint8Array(leadingZeros + bytes.length);
+  out.set(bytes, leadingZeros);
+  return out;
+}
+
+function base58Encode(bytes: Uint8Array): string {
+  let num = 0n;
+  for (const byte of bytes) num = num * 256n + BigInt(byte);
+  let encoded = "";
+  while (num > 0n) {
+    encoded = BASE58_ALPHABET[Number(num % 58n)] + encoded;
+    num /= 58n;
+  }
+  for (const byte of bytes) {
+    if (byte === 0) encoded = `1${encoded}`;
+    else break;
+  }
+  return encoded;
+}
+
+function isOnEd25519Curve(bytes: Uint8Array): boolean {
+  let y = 0n;
+  for (let index = bytes.length - 1; index >= 0; index -= 1) {
+    y = (y << 8n) | BigInt(bytes[index]!);
+  }
+  y &= (1n << 255n) - 1n;
+  if (y >= ED25519_P) return false;
+  const y2 = (y * y) % ED25519_P;
+  const numerator = (y2 + ED25519_P - 1n) % ED25519_P;
+  const denominator = (ED25519_D * y2 + 1n) % ED25519_P;
+  const x2 = (numerator * modPow(denominator, ED25519_P - 2n, ED25519_P)) % ED25519_P;
+  if (x2 === 0n) return true;
+  return modPow(x2, (ED25519_P - 1n) >> 1n, ED25519_P) === 1n;
+}
+
+async function sha256(parts: Uint8Array[]): Promise<Uint8Array> {
+  const total = parts.reduce((sum, part) => sum + part.length, 0);
+  const data = new Uint8Array(total);
+  let offset = 0;
+  for (const part of parts) {
+    data.set(part, offset);
+    offset += part.length;
+  }
+  const digest = await crypto.subtle.digest("SHA-256", data);
+  return new Uint8Array(digest);
+}
+
+/**
+ * Derives the canonical Associated Token Account address for `owner` + `mint`
+ * (same algorithm as `getAssociatedTokenAddressSync` from @solana/spl-token,
+ * implemented inline to avoid shipping the Solana SDK in the Worker bundle).
+ */
+export async function deriveAssociatedTokenAddress(
+  owner: string,
+  mint: string,
+): Promise<string> {
+  const ownerBytes = base58Decode(owner);
+  const tokenProgram = base58Decode(TOKEN_PROGRAM_ID);
+  const mintBytes = base58Decode(mint);
+  const ataProgram = base58Decode(ASSOCIATED_TOKEN_PROGRAM_ID);
+  const marker = new TextEncoder().encode("ProgramDerivedAddress");
+
+  for (let bump = 255; bump >= 0; bump -= 1) {
+    const digest = await sha256([
+      ownerBytes,
+      tokenProgram,
+      mintBytes,
+      Uint8Array.from([bump]),
+      ataProgram,
+      marker,
+    ]);
+    if (!isOnEd25519Curve(digest)) return base58Encode(digest);
+  }
+  throw new Error("无法派生关联代币账户地址");
+}
+
+export interface RpcAccountInfoResult {
+  value?: {
+    data?:
+      | {
+          parsed?: {
+            info?: {
+              mint?: string;
+              tokenAmount?: {
+                amount?: string;
+                decimals?: number;
+                uiAmount?: number | null;
+                uiAmountString?: string;
+              };
+            };
+          };
+        }
+      | [string, string]
+      | null;
+  } | null;
+}
+
+function parsedTokenAmount(
+  amount:
+    | { amount?: string; decimals?: number; uiAmount?: number | null; uiAmountString?: string }
+    | undefined,
+): number {
+  if (!amount) return 0;
+  if (typeof amount.uiAmount === "number" && Number.isFinite(amount.uiAmount)) {
+    return amount.uiAmount;
+  }
+  if (typeof amount.uiAmountString === "string") {
+    const ui = Number(amount.uiAmountString);
+    if (Number.isFinite(ui)) return ui;
+  }
+  const raw = Number(amount.amount);
+  if (!Number.isFinite(raw)) return 0;
+  const decimals =
+    typeof amount.decimals === "number" && Number.isFinite(amount.decimals)
+      ? amount.decimals
+      : 0;
+  return raw / 10 ** decimals;
+}
+
+/**
+ * Extracts the UI token balance from a `getAccountInfo(..., jsonParsed)`
+ * result. A missing account (`value: null`) or another mint reads as 0.
+ */
+export function parseTokenAccountInfo(
+  result: RpcAccountInfoResult | null,
+  mint: string,
+): number {
+  const data = result?.value?.data;
+  if (!data || Array.isArray(data)) return 0;
+  const info = data.parsed?.info;
+  if (!info) return 0;
+  if (info.mint && info.mint !== mint) return 0;
+  const amount = parsedTokenAmount(info.tokenAmount);
+  return Number.isFinite(amount) && amount > 0 ? amount : 0;
+}
+
+/** Current $V2EX balance held by `owner` (read from its canonical ATA). */
+export async function fetchV2exTokenBalance(
+  owner: string,
+  mint: string,
+  options: RpcOptions = {},
+): Promise<number> {
+  const tokenAccount = await deriveAssociatedTokenAddress(owner, mint);
+  const raw = await rpcCall<RpcAccountInfoResult>(
+    "getAccountInfo",
+    [tokenAccount, { encoding: "jsonParsed", commitment: "finalized" }],
+    options,
+  );
+  return parseTokenAccountInfo(raw, mint);
+}
+
 /**
  * Fetches and parses the given signatures with bounded concurrency. Failures
  * are returned per signature so a partial batch can still be persisted and

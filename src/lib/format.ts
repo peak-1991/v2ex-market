@@ -150,6 +150,16 @@ export function formatTokenAmount(value: number | null | undefined): string {
   return amountCompact.format(value);
 }
 
+const tokenBalance = new Intl.NumberFormat("en-US", {
+  maximumFractionDigits: 2,
+});
+
+/** Token balance with thousands separators, e.g. 68,420,133.5. */
+export function formatTokenBalance(value: number | null | undefined): string {
+  if (value == null || !Number.isFinite(value)) return DASH;
+  return tokenBalance.format(value);
+}
+
 export function shortAddress(address: string, head = 4, tail = 4): string {
   if (address.length <= head + tail + 1) return address;
   return `${address.slice(0, head)}…${address.slice(-tail)}`;

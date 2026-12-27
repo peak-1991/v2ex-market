@@ -320,3 +320,37 @@
   - Cron 每 5 分钟一轮、每轮最多 25 笔新交易（约 7,200 笔/天）；若主池 24 小时新增成交长期超过这个速度，回填会滞后，超过 24 小时签名窗口的成交无法补抓；Cron 某轮失败 5 分钟后自动重试；生产主节点 `api.zan.top` 也是免费公共端点，若未来限流可通过 `SOLANA_RPC_URLS` 配置自己的免费节点（如 Helius）；
   - 08:00 边界前最后几分钟尚未同步入库的成交不会计入当日已固定的快照（仍保留在 D1，参与之后日期的 7 天 / 30 天窗口）；边界刚过时结算的 24 小时快照对应前一个完整 UTC 日；
   - 快照以 SOL 计价保存，USD 金额随当前 SOL 价格变化，但钱包排名固定在结算时刻。
+
+## 12. V2EX 持有龙虎榜：绑定钱包 $V2EX 余额与每日 08:00 快照（2026-12-27）
+
+### 12.1 需求与口径
+
+- 需求：新增「V2EX 持有龙虎榜」，取持有 $V2EX 且已在 V2EX 绑定 Solana 钱包的前 10 名，展示钱包地址、V2EX 用户名、持有个数（$V2EX）与持有金额（按当前 $V2EX 价格折算的 USD，含 ≈ SOL 换算）。
+- 更新节奏：与其他龙虎榜一致，**每天北京时间 08:00（= 00:00 UTC）结算一次快照**，当天复用；排名与持有数量固定在 08:00，USD / SOL 金额按当前价格折算。
+- 统计范围：仅 D1 `v2ex_bound_wallets` 中由慢速爬取确认的「钱包 → V2EX 用户名」映射；未绑定钱包的用户不参与排名。
+- 余额口径：$V2EX 是标准 SPL Token mint，每个持有者的余额都在其规范 **Associated Token Account (ATA)** 中。后台在本地按 Solana `findProgramAddress` 派生 ATA（seeds = `[owner, TOKEN_PROGRAM_ID, mint, bump]`，`bump` 从 255 递减，用 WebCrypto SHA-256 求 `sha256(seeds || bump || ASSOCIATED_TOKEN_PROGRAM_ID || "ProgramDerivedAddress")` 并做 ed25519 离曲线检查），再调用 `getAccountInfo(ata, { encoding: "jsonParsed", commitment: "finalized" })`，读取 `value.data.parsed.info.tokenAmount.uiAmount`（缺失时回退 `uiAmountString` 或 `amount / 10^decimals`）；账户不存在（`value: null`）或其他 mint 记 0。
+
+### 12.2 公共 RPC 方法限制实测（2026-12-27）
+
+- 原计划使用 `getTokenAccountsByOwner(owner, { mint }, { encoding: "jsonParsed", commitment: "finalized" })` 直接列出钱包的全部同 mint 代币账户，但实测：
+  - `https://api.zan.top/solana-mainnet`（生产 Worker 出口可直连、链上同步主节点）：`getTokenAccountsByOwner`、`getTokenLargestAccounts`、`getMultipleAccounts` 均返回 JSON-RPC `-32012`（`not available for unregistered accounts`）；`getAccountInfo` 可正常调用。
+  - `https://solana-rpc.publicnode.com`：索引类请求需要付费 token（`personal token` 限制）；`https://api.mainnet-beta.solana.com` 对索引类方法严格限流。
+- 结论：只依赖 `getAccountInfo`（所有节点可用），本地派生 ATA 后读取单一账户余额；派生算法已用本地 D1 中真实绑定钱包对照链上 ATA 验证一致（owner、mint 与 `tokenAmount` 均匹配）。
+- 副作用：只统计规范 ATA 中的余额；如果用户把 $V2EX 存在非规范代币账户（极少见），不会被计入。
+
+### 12.3 实现与预算
+
+- 迁移 `migrations/0006_v2ex_wallet_holdings.sql` 新建两张表：
+  - `v2ex_wallet_holdings`：`wallet_address` 主键、`token_amount`（未成功获取为 `NULL`）、`fetched_at`（最近成功刷新）、`attempted_at`（最近尝试，成功或失败）、`updated_at`，按 `attempted_at` 建索引。
+  - `market_holder_snapshots`：`mint` 主键、`as_of`（08:00 边界 ISO）、`computed_at`、`payload`（价格无关的 `HolderSnapshot` JSON：`entries[{rank,address,username,tokenAmount}]`、`boundWalletCount`、`holderCount`、`totalTokenAmount`、`balancesUpdatedAt`），每个代币保留最新一份。
+- Workers Cron 每轮（`runScheduledMarketJob`，每 5 分钟）在交易快照结算之后、V2EX 爬取之前：
+  1. `runScheduledHolderSync` → `syncBoundWalletBalances`：清理已不在 `v2ex_bound_wallets` 的余额行；从 `v2ex_bound_wallets LEFT JOIN v2ex_wallet_holdings` 按 `COALESCE(attempted_at, '') ASC, wallet_address ASC` 取至多 `SOLANA_HOLDER_BATCH_SIZE`（默认 10，上限 30）个钱包（新绑定 / 从未检查优先，其次最久未检查）；以并发 3 派生 ATA 并调用 `getAccountInfo`（复用 `rpcCall` 的节点故障转移与 429 / 5xx 冷却）；成功 `UPSERT` 余额与 `fetched_at` / `attempted_at`，失败只更新 `attempted_at`（保留旧余额，轮转到后面重试），单个钱包失败不影响同批其他钱包。
+  2. `ensureHolderSnapshot(db, mint, nowMs)`：检查 `market_holder_snapshots` 是否已有 `as_of === 当前 08:00 边界` 的快照；缺失则从 `v2ex_bound_wallets LEFT JOIN v2ex_wallet_holdings` 读取正余额钱包，按余额降序（并列按地址）取前 10，写入价格无关快照并 `UPSERT`（`mint` 冲突时覆盖）；当天后续调用直接复用，下个 08:00 边界重新结算。
+- 请求路径（`/api/market`、SSR）只读 `market_holder_snapshots`（缺失时按同一逻辑惰性结算并落库，isolate 内存缓存 5 分钟 + 并发去重），再用当前 $V2EX 价格（与 SOL 价格）把 `tokenAmount` 折算为 `valueUsd` / `valueSol` / `totalValueUsd`；不查余额表、不调用任何 RPC。
+- 每轮新增 RPC 请求最多 `SOLANA_HOLDER_BATCH_SIZE`（默认 10）次 `getAccountInfo`，加上链上同步的 1 次签名列表 + ≤25 笔新交易，每轮 ≤40 次子请求，仍在 Workers 免费 50 次/调用上限内；持有榜快照每天仅 1 行写入，请求读取 1 行（命中 isolate 缓存时 0 行）。
+
+### 12.4 降级与验证
+
+- 未绑定 D1 / D1 读取失败：`holders: null` 并在 `meta.warnings` 提示，页面持有榜显示不可用；价格与交易龙虎榜不受影响。尚未成功同步过余额的绑定钱包只计入 `boundWalletCount`，不显示在榜单。
+- 余额刷新失败保留上一次成功获取的余额；RPC 节点冷却期间下一轮自动恢复。
+- 测试：`holders.test.ts`（价格无关快照聚合 / 并列 / 限额 / 空表、按当前价格折算、D1 08:00 快照落库与当天冻结 / 次日重算、5 分钟 isolate 缓存、批量轮转、ATA 余额读取、失败保留旧余额、孤儿清理、定时器包装）、`solana-rpc.test.ts`（已知 owner + mint → ATA 向量、`parseTokenAccountInfo`、`getAccountInfo` 参数与空账户）、`service.test.ts`（D1 快照按当前价格折算、未绑定 D1 / D1 失败降级）、`scheduled.test.ts`（Cron 刷新余额、结算并写入持有快照）、`mock.test.ts`（演示持有榜）。

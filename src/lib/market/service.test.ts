@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { D1DatabaseLike } from "../v2ex-wallets/d1";
+import { upsertBoundWallet } from "../v2ex-wallets/store";
 import { createTestD1, type TestD1 } from "../v2ex-wallets/testing";
 import { clearMarketCache } from "./cache";
 import { dailySnapshotBoundarySec } from "./config";
@@ -33,6 +34,7 @@ vi.mock("./solana", async (importOriginal) => {
 });
 
 import { fetchGtPoolOverview } from "./geckoterminal";
+import { saveWalletBalance } from "./holders";
 import { fetchJupiterOverview, fetchJupiterSol } from "./jupiter";
 import { getMarketSnapshot, MarketDataError } from "./service";
 import {
@@ -176,6 +178,7 @@ describe("getMarketSnapshot — prices and degradation", () => {
       solana: "jupiter",
       solanaStats: "jupiter",
       leaderboard: null,
+      holders: null,
     });
     expect(snapshot.leaderboard).toBeNull();
     expect(snapshot.token.priceUsd).toBe(0.0017626);
@@ -287,6 +290,7 @@ describe("getMarketSnapshot — prices and degradation", () => {
       solana: "kraken",
       solanaStats: null,
       leaderboard: null,
+      holders: null,
     });
     expect(
       snapshot.meta.warnings.some((w) => w.includes("SOL 24 小时涨跌与市值暂不可用")),
@@ -308,6 +312,7 @@ describe("getMarketSnapshot — prices and degradation", () => {
       solana: "jupiter",
       solanaStats: "jupiter",
       leaderboard: null,
+      holders: null,
     });
     expect(snapshot.token.priceUsd).toBe(0.0017626);
     expect(snapshot.meta.warnings.some((w) => w.includes("Jupiter 暂不可用"))).toBe(true);
@@ -340,6 +345,7 @@ describe("getMarketSnapshot — prices and degradation", () => {
       solana: "mock",
       solanaStats: "mock",
       leaderboard: "mock",
+      holders: "mock",
     });
     expect(snapshot.leaderboard?.source).toBe("mock");
     expect(snapshot.leaderboard?.daily).toBe(true);
@@ -374,6 +380,7 @@ describe("getMarketSnapshot — cache", () => {
         solana: "jupiter",
         solanaStats: "jupiter",
         leaderboard: null,
+        holders: null,
       });
       expect(second.meta.warnings).toContain("Jupiter 暂时不可用，代币价格正在使用缓存数据。");
       expect(second.meta.warnings).toContain(
@@ -503,6 +510,7 @@ describe("getMarketSnapshot — daily 08:00 leaderboards from D1", () => {
       solana: "jupiter",
       solanaStats: "jupiter",
       leaderboard: "solana-rpc",
+      holders: "solana-rpc",
     });
 
     const board = snapshot.leaderboard;
@@ -632,8 +640,13 @@ describe("getMarketSnapshot — daily 08:00 leaderboards from D1", () => {
 
     expect(snapshot.leaderboard).toBeNull();
     expect(snapshot.meta.sources.leaderboard).toBeNull();
+    expect(snapshot.holders).toBeNull();
+    expect(snapshot.meta.sources.holders).toBeNull();
     expect(
       snapshot.meta.warnings.some((warning) => warning.includes("近 7 天龙虎榜数据暂不可用")),
+    ).toBe(true);
+    expect(
+      snapshot.meta.warnings.some((warning) => warning.includes("V2EX 持有龙虎榜数据暂不可用")),
     ).toBe(true);
     expect(snapshot.token.priceUsd).toBe(0.0017626);
     expect(fetchPoolSignatures).not.toHaveBeenCalled();
@@ -734,5 +747,67 @@ describe("getMarketSnapshot — daily 08:00 leaderboards from D1", () => {
     expect(snapshot.leaderboard?.daily).toBe(true);
     expect(snapshot.leaderboard?.asOf).toBe(BOUNDARY_ISO);
     expect(fetchJupiterOverview).not.toHaveBeenCalled();
+  });
+});
+
+describe("getMarketSnapshot — V2EX holder leaderboard from D1", () => {
+  it("builds the top-10 bound-wallet holder board scaled by current prices without RPC", async () => {
+    const db = openDb();
+    for (const [wallet, username] of [
+      [WALLET_A, "alice"],
+      [WALLET_B, "bob"],
+      [WALLET_C, "carol"],
+    ] as const) {
+      await upsertBoundWallet(db, {
+        walletAddress: wallet,
+        username,
+        nowIso: "2026-12-01T00:00:00.000Z",
+      });
+    }
+    await saveWalletBalance(db, WALLET_A, 1_000, iso(NOW_MS / 1000 - 120));
+    await saveWalletBalance(db, WALLET_B, 4_000, iso(NOW_MS / 1000 - 60));
+    await saveWalletBalance(db, WALLET_C, 0, iso(NOW_MS / 1000 - 30));
+    setupHappyPath();
+
+    const snapshot = await getMarketSnapshot({ nowMs: NOW_MS, db });
+
+    expect(snapshot.meta.sources.holders).toBe("solana-rpc");
+    const holders = snapshot.holders;
+    expect(holders).not.toBeNull();
+    if (!holders) return;
+    expect(holders).toMatchObject({
+      limit: 10,
+      asOf: BOUNDARY_ISO,
+      daily: true,
+      boundWalletCount: 3,
+      holderCount: 2,
+      totalTokenAmount: 5_000,
+      updatedAt: iso(NOW_MS / 1000 - 30),
+      source: "solana-rpc",
+    });
+    expect(holders.entries.map((entry) => [entry.rank, entry.username, entry.address])).toEqual([
+      [1, "bob", WALLET_B],
+      [2, "alice", WALLET_A],
+    ]);
+    expect(holders.entries[0]?.valueUsd).toBeCloseTo(4_000 * 0.0017626, 9);
+    expect(holders.entries[0]?.valueSol).toBeCloseTo(4_000 * 0.0000288, 12);
+    expect(holders.totalValueUsd).toBeCloseTo(5_000 * 0.0017626, 9);
+    expect(fetchPoolSignatures).not.toHaveBeenCalled();
+    expect(fetchPoolTransactions).not.toHaveBeenCalled();
+  });
+
+  it("returns null holders with a warning when D1 is not bound", async () => {
+    setupHappyPath();
+    const snapshot = await getMarketSnapshot({ nowMs: NOW_MS });
+
+    expect(snapshot.holders).toBeNull();
+    expect(snapshot.meta.sources.holders).toBeNull();
+    expect(
+      snapshot.meta.warnings.some(
+        (warning) =>
+          warning.includes("V2EX 持有龙虎榜需要 D1") && warning.includes("未绑定 D1"),
+      ),
+    ).toBe(true);
+    expect(snapshot.token.priceUsd).toBe(0.0017626);
   });
 });

@@ -39,6 +39,8 @@ export default {
               scanned: result.sync?.scannedThisRun ?? null,
               syncFailed: result.sync === null,
               snapshotsAsOf: result.snapshots?.asOf ?? null,
+              holdersUpdated: result.holders?.updated ?? null,
+              holderSnapshotAsOf: result.holderSnapshot?.asOf ?? null,
               crawlRan: result.crawl?.ran ?? null,
             }),
           );

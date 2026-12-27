@@ -54,6 +54,7 @@ function snapshotWith(
     token: {} as MarketSnapshot["token"],
     solana: null,
     leaderboard,
+    holders: null,
     meta: {
       generatedAt: "2026-12-25T00:00:00.000Z",
       leaderboardRange: "24h",
@@ -62,6 +63,7 @@ function snapshotWith(
         solana: "kraken",
         solanaStats: "coinpaprika",
         leaderboard: "geckoterminal",
+        holders: null,
       },
       warnings: [],
       mock: false,

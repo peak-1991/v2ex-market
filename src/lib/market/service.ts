@@ -11,6 +11,7 @@ import {
   type RuntimeConfig,
 } from "./config";
 import { fetchGtPoolOverview } from "./geckoterminal";
+import { loadHolderLeaderboard } from "./holders";
 import { shortError } from "./http";
 import { fetchJupiterOverview, fetchJupiterSol } from "./jupiter";
 import { loadDailyLeaderboard } from "./leaderboard-snapshots";
@@ -22,6 +23,7 @@ import {
   type SolanaMarketStats,
 } from "./solana";
 import type {
+  HolderLeaderboard,
   Leaderboard,
   LeaderboardRangeKey,
   MarketSnapshot,
@@ -258,14 +260,23 @@ function assembleSnapshot(params: {
   overview: Loaded<TokenOverview>;
   solana: LoadedSolana;
   leaderboard: LoadedNullable<Leaderboard>;
+  holders: LoadedNullable<HolderLeaderboard>;
   nowMs: number;
   range: LeaderboardRangeKey;
 }): MarketSnapshot {
-  const { overview, solana: solanaLoaded, leaderboard: leaderboardLoaded, nowMs, range } = params;
+  const {
+    overview,
+    solana: solanaLoaded,
+    leaderboard: leaderboardLoaded,
+    holders: holdersLoaded,
+    nowMs,
+    range,
+  } = params;
   const warnings = [
     ...overview.warnings,
     ...solanaLoaded.warnings,
     ...leaderboardLoaded.warnings,
+    ...holdersLoaded.warnings,
   ];
   const token: TokenOverview = {
     ...overview.data,
@@ -273,6 +284,12 @@ function assembleSnapshot(params: {
   };
   const solana = solanaLoaded.data ? { ...solanaLoaded.data } : null;
   const leaderboard = leaderboardLoaded.data ? { ...leaderboardLoaded.data } : null;
+  const holders = holdersLoaded.data
+    ? {
+        ...holdersLoaded.data,
+        entries: holdersLoaded.data.entries.map((entry) => ({ ...entry })),
+      }
+    : null;
 
   if (token.priceSol == null && solana && solana.priceUsd > 0) {
     token.priceSol = token.priceUsd / solana.priceUsd;
@@ -284,12 +301,14 @@ function assembleSnapshot(params: {
     solana: solanaLoaded.source,
     solanaStats: solanaLoaded.statsSource,
     leaderboard: leaderboard?.source ?? null,
+    holders: holders?.source ?? null,
   };
 
   return {
     token,
     solana,
     leaderboard,
+    holders,
     meta: {
       generatedAt: new Date(nowMs).toISOString(),
       leaderboardRange: range,
@@ -353,6 +372,33 @@ async function loadDailyRangeLeaderboard(
   return { data: board, source: "solana-rpc", stale: false, warnings };
 }
 
+/**
+ * $V2EX holder leaderboard for bound V2EX wallets. Reads only the D1 daily
+ * 08:00 snapshot (computed from the balance cache refreshed by the background
+ * cron); USD / SOL values use the current prices like the rest of the page.
+ * Any D1 error degrades to null + warning without affecting prices or the
+ * trade leaderboards.
+ */
+async function loadHolderBoard(
+  cfg: RuntimeConfig,
+  db: D1DatabaseLike,
+  priceUsd: number,
+  priceSol: number | null,
+  nowMs: number,
+): Promise<LoadedNullable<HolderLeaderboard>> {
+  try {
+    const board = await loadHolderLeaderboard(db, cfg.mint, priceUsd, priceSol, nowMs);
+    return { data: board, source: "solana-rpc", stale: false, warnings: [] };
+  } catch (error) {
+    return {
+      data: null,
+      source: null,
+      stale: false,
+      warnings: [`V2EX 持有龙虎榜数据暂不可用（${shortError(error)}）。`],
+    };
+  }
+}
+
 export interface MarketSnapshotOptions {
   nowMs?: number;
   /** D1 binding; every leaderboard window is a daily 08:00 snapshot from D1. */
@@ -387,21 +433,45 @@ export async function getMarketSnapshot(
       ? overview.data.priceUsd / overview.data.priceSol
       : null);
 
-  const leaderboardLoaded: LoadedNullable<Leaderboard> = options?.db
-    ? await loadDailyRangeLeaderboard(cfg, options.db, range, nowMs, solPriceUsd)
-    : {
+  const holderLeaderboardPromise: Promise<LoadedNullable<HolderLeaderboard>> = options?.db
+    ? loadHolderBoard(
+        cfg,
+        options.db,
+        overview.data.priceUsd,
+        overview.data.priceSol ??
+          (solPriceUsd && solPriceUsd > 0
+            ? overview.data.priceUsd / solPriceUsd
+            : null),
+        nowMs,
+      )
+    : Promise.resolve({
         data: null,
         source: null,
         stale: false,
         warnings: [
-          `${range.label}龙虎榜需要 D1 保存的成交历史，当前环境未绑定 D1，暂无榜单数据。`,
+          "V2EX 持有龙虎榜需要 D1 保存的绑定钱包余额，当前环境未绑定 D1，暂无榜单数据。",
         ],
-      };
+      });
+
+  const [leaderboardLoaded, holdersLoaded] = await Promise.all([
+    options?.db
+      ? loadDailyRangeLeaderboard(cfg, options.db, range, nowMs, solPriceUsd)
+      : Promise.resolve<LoadedNullable<Leaderboard>>({
+          data: null,
+          source: null,
+          stale: false,
+          warnings: [
+            `${range.label}龙虎榜需要 D1 保存的成交历史，当前环境未绑定 D1，暂无榜单数据。`,
+          ],
+        }),
+    holderLeaderboardPromise,
+  ]);
 
   return assembleSnapshot({
     overview,
     solana: solanaLoaded,
     leaderboard: leaderboardLoaded,
+    holders: holdersLoaded,
     nowMs,
     range: range.key,
   });

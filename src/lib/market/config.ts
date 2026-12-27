@@ -112,6 +112,15 @@ export const RPC_SIGNATURE_FETCH_LIMIT = 1000;
 /** Max transactions fetched per background sync; the rest are backfilled on later runs. */
 export const DEFAULT_RPC_BATCH_SIZE = 25;
 export const MAX_RPC_BATCH_SIZE = 40;
+/** Bound wallets whose $V2EX balance is refreshed per cron tick. */
+export const DEFAULT_HOLDER_BATCH_SIZE = 10;
+export const MAX_HOLDER_BATCH_SIZE = 30;
+/** Parallel bind-wallet balance RPC requests within one holder balance sync. */
+export const HOLDER_RPC_CONCURRENCY = 3;
+/** Max bound wallets kept on the $V2EX holder leaderboard. */
+export const HOLDER_LIMIT = 10;
+/** Isolate cache for the settled daily holder snapshot. */
+export const HOLDER_SNAPSHOT_CACHE_TTL_MS = 5 * 60_000;
 /** Parallel getTransaction requests within one sync. */
 export const RPC_TX_CONCURRENCY = 4;
 export const RPC_REQUEST_TIMEOUT_MS = 10_000;
@@ -142,12 +151,20 @@ function parseRpcBatchSize(raw: string | undefined): number {
   return Math.min(MAX_RPC_BATCH_SIZE, Math.max(1, parsed));
 }
 
+function parseHolderBatchSize(raw: string | undefined): number {
+  if (!raw) return DEFAULT_HOLDER_BATCH_SIZE;
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed)) return DEFAULT_HOLDER_BATCH_SIZE;
+  return Math.min(MAX_HOLDER_BATCH_SIZE, Math.max(1, parsed));
+}
+
 export interface RuntimeConfig {
   mint: string;
   pool: string;
   mock: boolean;
   rpcUrls: string[];
   rpcBatchSize: number;
+  holderBatchSize: number;
 }
 
 /** Cloudflare Workers `env` (or any plain env object) for non-Next entry points. */
@@ -167,5 +184,6 @@ export function getRuntimeConfig(env?: EnvSource): RuntimeConfig {
     mock: readEnv(env, "MARKET_DATA_MODE") === "mock" && process.env.NODE_ENV !== "production",
     rpcUrls: parseRpcUrls(readEnv(env, "SOLANA_RPC_URLS")),
     rpcBatchSize: parseRpcBatchSize(readEnv(env, "SOLANA_RPC_BATCH_SIZE")),
+    holderBatchSize: parseHolderBatchSize(readEnv(env, "SOLANA_HOLDER_BATCH_SIZE")),
   };
 }
