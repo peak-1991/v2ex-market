@@ -237,10 +237,65 @@ describe("D1 holder storage and daily snapshot", () => {
 
     const rows = await loadBoundWalletBalances(db);
     expect(rows).toEqual([
-      { address: "wallet-a", username: "alice", tokenAmount: 500, fetchedAt: "2026-12-25T09:50:00.000Z" },
-      { address: "wallet-b", username: "bob", tokenAmount: 1_500, fetchedAt: "2026-12-25T09:55:00.000Z" },
-      { address: "wallet-c", username: "carol", tokenAmount: null, fetchedAt: null },
+      {
+        address: "wallet-a",
+        username: "alice",
+        tokenAmount: 500,
+        fetchedAt: "2026-12-25T09:50:00.000Z",
+        attemptedAt: "2026-12-25T09:50:00.000Z",
+      },
+      {
+        address: "wallet-b",
+        username: "bob",
+        tokenAmount: 1_500,
+        fetchedAt: "2026-12-25T09:55:00.000Z",
+        attemptedAt: "2026-12-25T09:55:00.000Z",
+      },
+      {
+        address: "wallet-c",
+        username: "carol",
+        tokenAmount: null,
+        fetchedAt: null,
+        attemptedAt: "2026-12-25T09:56:00.000Z",
+      },
     ]);
+  });
+
+  it("does not freeze a daily snapshot until every bound wallet has been attempted", async () => {
+    const db = openDb();
+    await upsertBoundWallet(db, {
+      walletAddress: "wallet-a",
+      username: "alice",
+      nowIso: "2026-12-01T00:00:00.000Z",
+    });
+    await upsertBoundWallet(db, {
+      walletAddress: "wallet-b",
+      username: "bob",
+      nowIso: "2026-12-01T00:00:00.000Z",
+    });
+    await saveWalletBalance(db, "wallet-a", 500, "2026-12-25T09:50:00.000Z");
+
+    const partial = await ensureHolderSnapshot(db, MINT, NOW_MS);
+    expect(partial.entries).toEqual([
+      { rank: 1, address: "wallet-a", username: "alice", tokenAmount: 500 },
+    ]);
+    const before = await db
+      .prepare("SELECT as_of FROM market_holder_snapshots WHERE mint = ?1")
+      .bind(MINT)
+      .first<{ as_of: string }>();
+    expect(before).toBeNull();
+
+    // Once the last unaudited wallet has been checked (even with a failed
+    // check), the snapshot can be settled and frozen.
+    await markWalletBalanceAttemptFailed(db, "wallet-b", "2026-12-25T09:56:00.000Z");
+    clearMarketCache();
+    const settled = await ensureHolderSnapshot(db, MINT, NOW_MS + 60_000);
+    expect(settled.entries.map((entry) => entry.username)).toEqual(["alice"]);
+    const after = await db
+      .prepare("SELECT as_of FROM market_holder_snapshots WHERE mint = ?1")
+      .bind(MINT)
+      .first<{ as_of: string }>();
+    expect(after).toEqual({ as_of: BOUNDARY_ISO });
   });
 
   it("settles and persists the 08:00 snapshot, then reuses it all day with current prices", async () => {

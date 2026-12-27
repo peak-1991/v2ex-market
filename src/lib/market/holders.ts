@@ -33,6 +33,8 @@ export interface BoundWalletBalanceRow {
   tokenAmount: number | null;
   /** Last successful balance fetch (ISO 8601), or null. */
   fetchedAt: string | null;
+  /** Last balance-check attempt (ISO 8601), or null when never attempted. */
+  attemptedAt?: string | null;
 }
 
 /** One entry of the price-independent daily holder snapshot. */
@@ -61,6 +63,7 @@ interface BoundWalletBalanceQueryRow {
   username: string;
   token_amount: number | null;
   fetched_at: string | null;
+  attempted_at: string | null;
 }
 
 /** Bound wallets joined with their cached $V2EX balance (one small D1 query). */
@@ -72,7 +75,8 @@ export async function loadBoundWalletBalances(
       `SELECT w.wallet_address AS wallet_address,
               w.username AS username,
               h.token_amount AS token_amount,
-              h.fetched_at AS fetched_at
+              h.fetched_at AS fetched_at,
+              h.attempted_at AS attempted_at
        FROM v2ex_bound_wallets w
        LEFT JOIN v2ex_wallet_holdings h ON h.wallet_address = w.wallet_address`,
     )
@@ -89,6 +93,8 @@ export async function loadBoundWalletBalances(
         amount !== null && Number.isFinite(amount) && amount >= 0 ? amount : null,
       fetchedAt:
         typeof row.fetched_at === "string" && row.fetched_at ? row.fetched_at : null,
+      attemptedAt:
+        typeof row.attempted_at === "string" && row.attempted_at ? row.attempted_at : null,
     });
   }
   return rows;
@@ -289,6 +295,17 @@ async function saveHolderSnapshot(
     .run();
 }
 
+function isHolderSnapshotReady(rows: BoundWalletBalanceRow[]): boolean {
+  // Wait until every bound wallet has been checked at least once (success or
+  // failure) before freezing the daily snapshot. On first deployment the
+  // balance cache starts empty; settling immediately would lock an empty
+  // board in place for the whole day. Once all wallets have an attempt, the
+  // cron rotation keeps their cached balances fresh indefinitely.
+  return rows.every(
+    (row) => typeof row.attemptedAt === "string" && row.attemptedAt.length > 0,
+  );
+}
+
 async function loadOrComputeHolderSnapshot(
   db: D1DatabaseLike,
   mint: string,
@@ -300,6 +317,8 @@ async function loadOrComputeHolderSnapshot(
 
   const rows = await loadBoundWalletBalances(db);
   const snapshot = buildHolderSnapshot(rows, asOf);
+  if (!isHolderSnapshotReady(rows)) return snapshot;
+
   try {
     await saveHolderSnapshot(db, mint, snapshot, new Date(nowMs).toISOString());
   } catch (error) {

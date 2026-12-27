@@ -345,7 +345,7 @@
   - `market_holder_snapshots`：`mint` 主键、`as_of`（08:00 边界 ISO）、`computed_at`、`payload`（价格无关的 `HolderSnapshot` JSON：`entries[{rank,address,username,tokenAmount}]`、`boundWalletCount`、`holderCount`、`totalTokenAmount`、`balancesUpdatedAt`），每个代币保留最新一份。
 - Workers Cron 每轮（`runScheduledMarketJob`，每 5 分钟）在交易快照结算之后、V2EX 爬取之前：
   1. `runScheduledHolderSync` → `syncBoundWalletBalances`：清理已不在 `v2ex_bound_wallets` 的余额行；从 `v2ex_bound_wallets LEFT JOIN v2ex_wallet_holdings` 按 `COALESCE(attempted_at, '') ASC, wallet_address ASC` 取至多 `SOLANA_HOLDER_BATCH_SIZE`（默认 10，上限 30）个钱包（新绑定 / 从未检查优先，其次最久未检查）；以并发 3 派生 ATA 并调用 `getAccountInfo`（复用 `rpcCall` 的节点故障转移与 429 / 5xx 冷却）；成功 `UPSERT` 余额与 `fetched_at` / `attempted_at`，失败只更新 `attempted_at`（保留旧余额，轮转到后面重试），单个钱包失败不影响同批其他钱包。
-  2. `ensureHolderSnapshot(db, mint, nowMs)`：检查 `market_holder_snapshots` 是否已有 `as_of === 当前 08:00 边界` 的快照；缺失则从 `v2ex_bound_wallets LEFT JOIN v2ex_wallet_holdings` 读取正余额钱包，按余额降序（并列按地址）取前 10，写入价格无关快照并 `UPSERT`（`mint` 冲突时覆盖）；当天后续调用直接复用，下个 08:00 边界重新结算。
+  2. `ensureHolderSnapshot(db, mint, nowMs)`：检查 `market_holder_snapshots` 是否已有 `as_of === 当前 08:00 边界` 的快照；缺失则从 `v2ex_bound_wallets LEFT JOIN v2ex_wallet_holdings` 读取正余额钱包，按余额降序（并列按地址）取前 10，写入价格无关快照并 `UPSERT`（`mint` 冲突时覆盖）；当天后续调用直接复用，下个 08:00 边界重新结算。**首次上线保护**：只有当所有绑定钱包都至少被尝试检查过一次（`attempted_at IS NOT NULL`，成功或失败均可）时才冻结并落库快照；此前请求按当前已缓存余额动态计算（仍是 5 分钟 isolate 缓存），避免余额缓存还是空表时首个请求把空榜冻结一整天。
 - 请求路径（`/api/market`、SSR）只读 `market_holder_snapshots`（缺失时按同一逻辑惰性结算并落库，isolate 内存缓存 5 分钟 + 并发去重），再用当前 $V2EX 价格（与 SOL 价格）把 `tokenAmount` 折算为 `valueUsd` / `valueSol` / `totalValueUsd`；不查余额表、不调用任何 RPC。
 - 每轮新增 RPC 请求最多 `SOLANA_HOLDER_BATCH_SIZE`（默认 10）次 `getAccountInfo`，加上链上同步的 1 次签名列表 + ≤25 笔新交易，每轮 ≤40 次子请求，仍在 Workers 免费 50 次/调用上限内；持有榜快照每天仅 1 行写入，请求读取 1 行（命中 isolate 缓存时 0 行）。
 
