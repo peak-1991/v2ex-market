@@ -1,3 +1,4 @@
+import { AdPopup } from "@/components/AdPopup";
 import { MarketDashboard } from "@/components/MarketDashboard";
 import { getMarketSnapshot } from "@/lib/market/service";
 import type { MarketSnapshot } from "@/lib/market/types";
@@ -22,5 +23,10 @@ export default async function HomePage() {
     initialError = error instanceof Error ? error.message : "行情数据暂时不可用，请稍后重试。";
   }
 
-  return <MarketDashboard initialSnapshot={initialSnapshot} initialError={initialError} />;
+  return (
+    <>
+      <MarketDashboard initialSnapshot={initialSnapshot} initialError={initialError} />
+      <AdPopup />
+    </>
+  );
 }
