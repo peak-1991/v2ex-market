@@ -6,7 +6,7 @@ import {
   shouldShowAdPopup,
 } from "@/lib/ad-popup";
 
-const AD_IMAGE_URL = "https://i.v2ex.co/5XdvZSum.png";
+const AD_IMAGE_URL = "https://i.v2ex.co/5XdvZSumb.png";
 const AD_LINK_URL = "https://oon.nz/r/NRZ";
 
 function persistAdMute() {
@@ -109,8 +109,8 @@ export function AdPopup() {
             className="ad-popup-image"
             src={AD_IMAGE_URL}
             alt="广告"
-            width={1086}
-            height={1448}
+            width={240}
+            height={320}
             decoding="async"
             fetchPriority="high"
           />
