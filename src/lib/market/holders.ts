@@ -19,11 +19,12 @@ import type { HolderLeaderboard, HolderRankEntry } from "./types";
  * `getAccountInfo` and cached in `v2ex_wallet_holdings`.
  *
  * Like the three trade boards, the holder board is a **daily 08:00 Beijing
- * time (= 00:00 UTC) snapshot**: once per boundary the top 10 bound wallets by
+ * time (= 00:00 UTC) snapshot**: once per boundary the top 100 bound wallets by
  * $V2EX balance are frozen in `market_holder_snapshots` (price-independent
  * token amounts only) and reused for the rest of the day. Requests read only
  * D1 and scale the stored token amounts with the current $V2EX / SOL prices,
- * so serving the board never touches the RPC.
+ * so serving the board never touches the RPC. The home dashboard previews the
+ * top 10 of that snapshot; the holder detail page lists all entries.
  */
 
 export interface BoundWalletBalanceRow {
@@ -313,7 +314,9 @@ async function loadOrComputeHolderSnapshot(
   nowMs: number,
 ): Promise<HolderSnapshot> {
   const stored = await loadStoredHolderSnapshot(db, mint, asOf);
-  if (stored) return stored;
+  // A snapshot frozen before the board was widened (e.g. limit 10) cannot
+  // serve the top-100 detail page, so rebuild it once from cached balances.
+  if (stored && stored.limit >= HOLDER_LIMIT) return stored;
 
   const rows = await loadBoundWalletBalances(db);
   const snapshot = buildHolderSnapshot(rows, asOf);

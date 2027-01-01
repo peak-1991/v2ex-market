@@ -1,20 +1,20 @@
 "use client";
 
+import Link from "next/link";
 import { useState, type ReactNode } from "react";
 import useSWR from "swr";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
-import { getLeaderboardRange, LEADERBOARD_RANGES } from "@/lib/market/config";
+  getLeaderboardRange,
+  HOLDER_PREVIEW_LIMIT,
+  LEADERBOARD_RANGES,
+} from "@/lib/market/config";
+import { ApiRequestError, fetchSnapshot } from "@/lib/market/client";
 import {
-  formatClock,
   formatCompactUsd,
   formatDateTime,
   formatFullUsd,
@@ -30,22 +30,21 @@ import {
   shortAddress,
 } from "@/lib/format";
 import type {
-  ApiErrorBody,
   HolderLeaderboard,
   Leaderboard,
   LeaderboardRangeKey,
   MarketSnapshot,
   ProviderId,
-  SolanaPrice,
   TraderRankEntry,
 } from "@/lib/market/types";
 import { BrandMark, SolanaMark } from "./Brand";
 import { CopyButton } from "./CopyButton";
-import { ThemeToggle } from "./ThemeToggle";
 import { TokenAvatar } from "./TokenAvatar";
+import { Topbar } from "./Topbar";
 import {
   AlertTriangleIcon,
   ArrowDownRightIcon,
+  ArrowRightIcon,
   ArrowUpRightIcon,
   ChartIcon,
   ClockIcon,
@@ -61,44 +60,6 @@ const REFRESH_MS = 30_000;
 
 const SOFT_BADGE =
   "h-6 rounded-full px-2.5 text-[11.5px] font-semibold text-[var(--text-secondary)]";
-
-class ApiRequestError extends Error {
-  readonly status: number;
-
-  constructor(message: string, status: number) {
-    super(message);
-    this.name = "ApiRequestError";
-    this.status = status;
-  }
-}
-
-async function fetchSnapshot(url: string): Promise<MarketSnapshot> {
-  const response = await fetch(url, {
-    headers: { accept: "application/json" },
-    cache: "no-store",
-  });
-
-  let body: unknown = null;
-  try {
-    body = await response.json();
-  } catch {
-    body = null;
-  }
-
-  if (!response.ok) {
-    const errorBody = body as Partial<ApiErrorBody> | null;
-    throw new ApiRequestError(
-      errorBody?.error?.message ?? `请求失败（HTTP ${response.status}）`,
-      response.status,
-    );
-  }
-
-  if (!body || typeof body !== "object" || !("token" in body) || !("meta" in body)) {
-    throw new ApiRequestError("行情接口返回格式异常", response.status);
-  }
-
-  return body as MarketSnapshot;
-}
 
 function toneClass(value: number): string {
   if (value === 0) return "delta-flat";
@@ -204,88 +165,6 @@ const BOARDS: BoardConfig[] = [
   },
 ];
 
-function Topbar({
-  solana,
-  updatedAt,
-  isValidating,
-  failed,
-  onRefresh,
-}: {
-  solana: SolanaPrice | null;
-  updatedAt: string | null;
-  isValidating: boolean;
-  failed: boolean;
-  onRefresh: () => Promise<void> | void;
-}) {
-  const statusText = updatedAt
-    ? `更新于 ${formatClock(updatedAt)}`
-    : failed
-      ? "数据源暂不可用"
-      : "连接数据源…";
-  const refreshLabel = isValidating ? "正在刷新数据" : "刷新数据";
-
-  return (
-    <header className="topbar">
-      <div className="topbar-inner">
-        <a className="brand" href="#top" aria-label="V2EX 龙虎榜首页">
-          <BrandMark size={36} />
-          <span className="brand-text">
-            <strong>V2EX 龙虎榜</strong>
-            <small>Solana 链上交易钱包排行</small>
-          </span>
-        </a>
-
-        <div className="topbar-actions">
-          {solana ? (
-            <div
-              className="sol-chip"
-              title={`SOL / USD · ${providerLabel(solana.source)}`}
-              aria-label={`SOL 当前价格 ${formatPriceUsd(solana.priceUsd)}`}
-            >
-              <span className="sol-chip-label">SOL</span>
-              <strong className="sol-chip-price">{formatPriceUsd(solana.priceUsd)}</strong>
-            </div>
-          ) : null}
-
-          <div
-            className="topbar-status"
-            title="数据生成时间（北京时间 UTC+8）"
-            aria-label={statusText}
-          >
-            <span
-              className={`status-dot${failed ? " is-error" : ""}${isValidating && !failed ? " is-pulsing" : ""}`}
-              aria-hidden="true"
-            />
-            <span className="topbar-status-text">{statusText}</span>
-          </div>
-
-          <ThemeToggle />
-
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                className="icon-button"
-                onClick={onRefresh}
-                disabled={isValidating}
-                aria-label={refreshLabel}
-                title={isValidating ? "正在刷新…" : "刷新数据"}
-              >
-                <RefreshIcon className={isValidating ? "spin" : undefined} />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">
-              {isValidating ? "正在刷新…" : "刷新数据"}
-            </TooltipContent>
-          </Tooltip>
-        </div>
-      </div>
-    </header>
-  );
-}
-
 function LoadingState() {
   return (
     <div className="loading-layout" aria-busy="true" aria-live="polite">
@@ -382,7 +261,8 @@ function PageFooter({ snapshot }: { snapshot: MarketSnapshot | null }) {
           : "数据来源：Solana 公共 RPC（主池链上逐笔成交）、Jupiter（$V2EX 与 SOL 价格、24h 涨跌与市值）、Kraken / Coinbase（SOL 价格兜底）、CoinPaprika（SOL 24h 指标兜底）。"}
         龙虎榜统计主池成交并按交易钱包地址聚合：近 24 小时 / 7 天 / 1 个月三个区间均为每日北京时间
         08:00 统计一次的快照；V2EX 持有龙虎榜只统计已绑定钱包的 $V2EX 余额，同样为每日 08:00
-        统计一次的快照（余额由后台定时刷新）；价格与 SOL 指标每 30 秒刷新，时间均为北京时间（UTC+8）。
+        统计一次的快照（首页展示前 10 名，详情页展示前 100 名，余额由后台定时刷新）；价格与 SOL
+        指标每 30 秒刷新，时间均为北京时间（UTC+8）。
       </p>
       <p>本页面不提供投资建议，数字资产价格波动较大，请自行研究并注意风险。</p>
     </footer>
@@ -844,8 +724,11 @@ function HoldersSection({
   isValidating: boolean;
   onRetry: () => Promise<void> | void;
 }) {
-  const maxAmount =
-    holders?.entries.reduce((max, entry) => Math.max(max, entry.tokenAmount), 0) ?? 0;
+  const previewEntries = holders?.entries.slice(0, HOLDER_PREVIEW_LIMIT) ?? [];
+  const maxAmount = previewEntries.reduce(
+    (max, entry) => Math.max(max, entry.tokenAmount),
+    0,
+  );
 
   return (
     <section className="card leaderboard-card holder-card" aria-labelledby="holders-title">
@@ -868,14 +751,19 @@ function HoldersSection({
         <div>
           <span className="eyebrow">V2EX 绑定钱包 · $V2EX 持仓</span>
           <div className="leaderboard-title-row">
-            <h2 id="holders-title">V2EX 持有龙虎榜</h2>
+            <h2 id="holders-title">
+              <Link className="title-link" href="/holders" title="查看持有龙虎榜前 100 名">
+                V2EX 持有龙虎榜
+              </Link>
+            </h2>
             <Badge variant="secondary" className={SOFT_BADGE}>
               TOP 10
             </Badge>
           </div>
           <p className="leaderboard-desc">
-            仅统计已在 V2EX 绑定 Solana 钱包的地址，按 $V2EX 持有数量取前 10 名；每日北京时间
-            08:00 统计一次，持有金额按当前 $V2EX 价格折算为 USD。
+            仅统计已在 V2EX 绑定 Solana 钱包的地址，按 $V2EX 持有数量排序；本页展示前 10
+            名，详情页可查看前 100 名。每日北京时间 08:00 统计一次，持有金额按当前 $V2EX
+            价格折算为 USD。
           </p>
         </div>
         {holders ? (
@@ -979,15 +867,19 @@ function HoldersSection({
                 <h3>持有 TOP 10</h3>
                 <p>按 $V2EX 持有数量排序（仅 V2EX 绑定钱包 · 每日 08:00 快照）</p>
               </div>
+              <Link className="board-more" href="/holders">
+                查看前 100 名
+                <ArrowRightIcon size={14} />
+              </Link>
             </header>
 
-            {holders.entries.length === 0 ? (
+            {previewEntries.length === 0 ? (
               <p className="board-empty">
                 暂无可展示的绑定钱包持仓，下一轮每日 08:00 快照统计后会出现在这里。
               </p>
             ) : (
               <ol className="board-list">
-                {holders.entries.map((entry) => {
+                {previewEntries.map((entry) => {
                   const width =
                     maxAmount > 0 ? Math.max(2, (entry.tokenAmount / maxAmount) * 100) : 0;
                   return (
@@ -1327,7 +1219,8 @@ export function MarketDashboard({
                       <div>
                         <dt>持有榜</dt>
                         <dd>
-                          仅统计已在 V2EX 绑定 Solana 钱包的地址，按 $V2EX 持有数量取前 10；每日北京时间 08:00 统计一次，持有金额按当前价格折算
+                          仅统计已在 V2EX 绑定 Solana 钱包的地址，按 $V2EX 持有数量排序；首页展示前
+                          10 名，详情页展示前 100 名；每日北京时间 08:00 统计一次，持有金额按当前价格折算
                         </dd>
                       </div>
                       <div>

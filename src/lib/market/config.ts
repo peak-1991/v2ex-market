@@ -117,8 +117,10 @@ export const DEFAULT_HOLDER_BATCH_SIZE = 10;
 export const MAX_HOLDER_BATCH_SIZE = 30;
 /** Parallel bind-wallet balance RPC requests within one holder balance sync. */
 export const HOLDER_RPC_CONCURRENCY = 3;
-/** Max bound wallets kept on the $V2EX holder leaderboard. */
-export const HOLDER_LIMIT = 10;
+/** Max bound wallets kept on the $V2EX holder leaderboard snapshot. */
+export const HOLDER_LIMIT = 100;
+/** How many rows the home dashboard previews before linking to the full board. */
+export const HOLDER_PREVIEW_LIMIT = 10;
 /** Isolate cache for the settled daily holder snapshot. */
 export const HOLDER_SNAPSHOT_CACHE_TTL_MS = 5 * 60_000;
 /** Parallel getTransaction requests within one sync. */

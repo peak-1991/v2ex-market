@@ -1,4 +1,9 @@
-import { dailySnapshotBoundarySec, getLeaderboardRange, getRuntimeConfig } from "./config";
+import {
+  HOLDER_LIMIT,
+  dailySnapshotBoundarySec,
+  getLeaderboardRange,
+  getRuntimeConfig,
+} from "./config";
 import type { RawTrade } from "./geckoterminal";
 import { buildLeaderboard } from "./leaderboard";
 import type {
@@ -141,7 +146,12 @@ function generateMockHolders(
   priceSol: number,
 ): HolderLeaderboard {
   const rng = mulberry32(hashString("v2ex-mock-holders"));
-  const entries = MOCK_HOLDER_AMOUNTS.map((tokenAmount, index) => ({
+  const amounts = [...MOCK_HOLDER_AMOUNTS];
+  while (amounts.length < HOLDER_LIMIT) {
+    const previous = amounts[amounts.length - 1] ?? 1;
+    amounts.push(Number(Math.max(1, previous * (0.86 + rng() * 0.08)).toFixed(2)));
+  }
+  const entries = amounts.slice(0, HOLDER_LIMIT).map((tokenAmount, index) => ({
     rank: index + 1,
     address: mockAddress(rng),
     username: MOCK_HOLDER_NAMES[index] ?? `demo_holder_${index + 1}`,
@@ -151,7 +161,7 @@ function generateMockHolders(
   }));
   const totalTokenAmount = entries.reduce((sum, entry) => sum + entry.tokenAmount, 0);
   return {
-    limit: 10,
+    limit: HOLDER_LIMIT,
     asOf,
     daily: true,
     boundWalletCount: entries.length,

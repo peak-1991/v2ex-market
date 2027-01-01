@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { upsertBoundWallet } from "../v2ex-wallets/store";
 import { createTestD1, type TestD1 } from "../v2ex-wallets/testing";
 import { clearMarketCache } from "./cache";
+import { HOLDER_LIMIT } from "./config";
 import { clearRpcNodeCooldowns, deriveAssociatedTokenAddress } from "./solana-rpc";
 import {
   buildHolderSnapshot,
@@ -123,7 +124,7 @@ describe("buildHolderSnapshot", () => {
     const snapshot = buildHolderSnapshot(rows, BOUNDARY_ISO);
 
     expect(snapshot.asOf).toBe(BOUNDARY_ISO);
-    expect(snapshot.limit).toBe(10);
+    expect(snapshot.limit).toBe(HOLDER_LIMIT);
     expect(snapshot.boundWalletCount).toBe(5);
     expect(snapshot.holderCount).toBe(3);
     expect(snapshot.entries).toEqual([
@@ -137,26 +138,38 @@ describe("buildHolderSnapshot", () => {
   });
 
   it("keeps only the top limit and breaks ties by address", () => {
-    const rows = Array.from({ length: 12 }, (_, index) =>
-      row(`wallet-${String(index).padStart(2, "0")}`, `user${index}`, 100, null),
+    const rows = Array.from({ length: 105 }, (_, index) =>
+      row(`wallet-${String(index).padStart(3, "0")}`, `user${index}`, 100, null),
     );
     rows.push(row("wallet-low", "low", 1, null));
 
     const snapshot = buildHolderSnapshot(rows, BOUNDARY_ISO);
 
-    expect(snapshot.entries).toHaveLength(10);
+    expect(snapshot.entries).toHaveLength(HOLDER_LIMIT);
     expect(snapshot.entries.map((entry) => entry.address)).toEqual(
-      rows.slice(0, 10).map((item) => item.address),
+      rows.slice(0, HOLDER_LIMIT).map((item) => item.address),
     );
-    expect(snapshot.holderCount).toBe(13);
+    expect(snapshot.holderCount).toBe(106);
     expect(snapshot.balancesUpdatedAt).toBeNull();
+  });
+
+  it("supports an explicit smaller limit for callers that only need a preview", () => {
+    const rows = Array.from({ length: 12 }, (_, index) =>
+      row(`wallet-${String(index).padStart(2, "0")}`, `user${index}`, 100, null),
+    );
+
+    const snapshot = buildHolderSnapshot(rows, BOUNDARY_ISO, { limit: 10 });
+
+    expect(snapshot.limit).toBe(10);
+    expect(snapshot.entries).toHaveLength(10);
+    expect(snapshot.holderCount).toBe(12);
   });
 
   it("handles an empty bound wallet table", () => {
     const snapshot = buildHolderSnapshot([], BOUNDARY_ISO);
     expect(snapshot).toEqual({
       asOf: BOUNDARY_ISO,
-      limit: 10,
+      limit: HOLDER_LIMIT,
       boundWalletCount: 0,
       holderCount: 0,
       totalTokenAmount: 0,
@@ -169,7 +182,7 @@ describe("buildHolderSnapshot", () => {
 describe("scaleHolderSnapshot", () => {
   const snapshot: HolderSnapshot = {
     asOf: BOUNDARY_ISO,
-    limit: 10,
+    limit: HOLDER_LIMIT,
     boundWalletCount: 2,
     holderCount: 2,
     totalTokenAmount: 3_000,
@@ -184,7 +197,7 @@ describe("scaleHolderSnapshot", () => {
     const board = scaleHolderSnapshot(snapshot, PRICE_USD, PRICE_SOL);
 
     expect(board).toMatchObject({
-      limit: 10,
+      limit: HOLDER_LIMIT,
       asOf: BOUNDARY_ISO,
       daily: true,
       boundWalletCount: 2,
@@ -316,7 +329,7 @@ describe("D1 holder storage and daily snapshot", () => {
 
     const board = await loadHolderLeaderboard(db, MINT, PRICE_USD, PRICE_SOL, NOW_MS);
     expect(board).toMatchObject({
-      limit: 10,
+      limit: HOLDER_LIMIT,
       asOf: BOUNDARY_ISO,
       daily: true,
       boundWalletCount: 3,
@@ -445,6 +458,50 @@ describe("D1 holder storage and daily snapshot", () => {
     const second = await ensureHolderSnapshot(db, MINT, NOW_MS + 30 * 60_000);
     expect(second.entries[0]?.tokenAmount).toBe(321);
     expect(second.balancesUpdatedAt).toBe("2026-12-25T09:00:00.000Z");
+  });
+
+  it("rebuilds a stored snapshot that was frozen with the older top-10 limit", async () => {
+    const db = openDb();
+    for (const [address, username, amount] of [
+      ["wallet-a", "alice", 500],
+      ["wallet-b", "bob", 1_500],
+    ] as const) {
+      await upsertBoundWallet(db, {
+        walletAddress: address,
+        username,
+        nowIso: "2026-12-01T00:00:00.000Z",
+      });
+      await saveWalletBalance(db, address, amount, "2026-12-25T09:55:00.000Z");
+    }
+
+    const legacySnapshot: HolderSnapshot = {
+      asOf: BOUNDARY_ISO,
+      limit: 10,
+      boundWalletCount: 2,
+      holderCount: 2,
+      totalTokenAmount: 2_000,
+      balancesUpdatedAt: "2026-12-25T09:55:00.000Z",
+      entries: [{ rank: 1, address: "wallet-b", username: "bob", tokenAmount: 1_500 }],
+    };
+    await db
+      .prepare(
+        `INSERT INTO market_holder_snapshots (mint, as_of, computed_at, payload)
+         VALUES (?1, ?2, ?3, ?4)`,
+      )
+      .bind(MINT, BOUNDARY_ISO, NOW_ISO, JSON.stringify(legacySnapshot))
+      .run();
+
+    const board = await loadHolderLeaderboard(db, MINT, PRICE_USD, PRICE_SOL, NOW_MS);
+    expect(board.limit).toBe(HOLDER_LIMIT);
+    expect(board.entries.map((entry) => entry.username)).toEqual(["bob", "alice"]);
+
+    const upgraded = await db
+      .prepare("SELECT payload FROM market_holder_snapshots WHERE mint = ?1")
+      .bind(MINT)
+      .first<{ payload: string }>();
+    const payload = JSON.parse(upgraded?.payload ?? "{}") as HolderSnapshot;
+    expect(payload.limit).toBe(HOLDER_LIMIT);
+    expect(payload.entries).toHaveLength(2);
   });
 });
 

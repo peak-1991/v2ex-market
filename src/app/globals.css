@@ -2447,6 +2447,38 @@ body {
   line-height: 1.15;
 }
 
+.title-link {
+  color: inherit;
+  text-decoration: none;
+}
+
+.title-link:hover {
+  color: var(--accent);
+}
+
+/* Back link at the top of the holder detail page. */
+.back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  padding: 4px 2px;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.back-link:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+/* Anchored holder rows (e.g. /holders#rank-12) get a subtle highlight. */
+.holder-board .board-row:target {
+  background: var(--surface);
+}
+
 .leaderboard-desc {
   margin: 6px 0 0;
   max-width: 68ch;
@@ -2685,6 +2717,7 @@ body {
 .board-head {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 10px;
   min-width: 0;
 }
@@ -2703,10 +2736,12 @@ body {
 }
 
 .board-titles {
+  flex: 1;
   min-width: 0;
 }
 
-.board-titles h3 {
+.board-titles h3,
+.board-titles h2 {
   margin: 0;
   font-size: 15px;
   font-weight: 650;
@@ -2718,6 +2753,35 @@ body {
   margin: 1px 0 0;
   font-size: 11.5px;
   color: var(--text-tertiary);
+}
+
+/* "查看前 100 名" style link in the holder board header on the home page. */
+.board-more {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  padding: 5px 8px;
+  border-radius: 8px;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 650;
+  white-space: nowrap;
+  text-decoration: none;
+  transition: background-color 0.15s ease;
+}
+
+.board-more:hover {
+  background: var(--surface);
+  text-decoration: underline;
+}
+
+.board-count {
+  margin-left: auto;
+  color: var(--text-tertiary);
+  font-size: 11.5px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .board-list {

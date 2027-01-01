@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { getRuntimeConfig } from "./config";
+import { getRuntimeConfig, HOLDER_LIMIT } from "./config";
 import { getMockSnapshot } from "./mock";
 import type { TraderRankEntry } from "./types";
 
@@ -125,12 +125,12 @@ describe("getMockSnapshot", () => {
     expect(holders).not.toBeNull();
     if (!holders) return;
     expect(holders.source).toBe("mock");
-    expect(holders.limit).toBe(10);
+    expect(holders.limit).toBe(HOLDER_LIMIT);
     expect(holders.asOf).toBe("2026-12-25T00:00:00.000Z");
     expect(holders.daily).toBe(true);
-    expect(holders.entries).toHaveLength(10);
-    expect(holders.boundWalletCount).toBe(10);
-    expect(holders.holderCount).toBe(10);
+    expect(holders.entries).toHaveLength(HOLDER_LIMIT);
+    expect(holders.boundWalletCount).toBe(HOLDER_LIMIT);
+    expect(holders.holderCount).toBe(HOLDER_LIMIT);
     expect(holders.updatedAt).toBe(new Date(NOW_MS).toISOString());
     for (let i = 0; i < holders.entries.length; i += 1) {
       const entry = holders.entries[i]!;

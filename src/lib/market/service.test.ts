@@ -3,7 +3,7 @@ import type { D1DatabaseLike } from "../v2ex-wallets/d1";
 import { upsertBoundWallet } from "../v2ex-wallets/store";
 import { createTestD1, type TestD1 } from "../v2ex-wallets/testing";
 import { clearMarketCache } from "./cache";
-import { dailySnapshotBoundarySec } from "./config";
+import { dailySnapshotBoundarySec, HOLDER_LIMIT } from "./config";
 import { ProviderError } from "./http";
 import type { SolanaSpotPrice, TokenOverview } from "./types";
 import { insertTradeScans } from "./trade-store";
@@ -751,7 +751,7 @@ describe("getMarketSnapshot — daily 08:00 leaderboards from D1", () => {
 });
 
 describe("getMarketSnapshot — V2EX holder leaderboard from D1", () => {
-  it("builds the top-10 bound-wallet holder board scaled by current prices without RPC", async () => {
+  it("builds the top-100 bound-wallet holder board scaled by current prices without RPC", async () => {
     const db = openDb();
     for (const [wallet, username] of [
       [WALLET_A, "alice"],
@@ -776,7 +776,7 @@ describe("getMarketSnapshot — V2EX holder leaderboard from D1", () => {
     expect(holders).not.toBeNull();
     if (!holders) return;
     expect(holders).toMatchObject({
-      limit: 10,
+      limit: HOLDER_LIMIT,
       asOf: BOUNDARY_ISO,
       daily: true,
       boundWalletCount: 3,

@@ -112,7 +112,7 @@ export interface Leaderboard {
    * of the window yet (fresh deployment or missing history).
    */
   complete?: boolean;
-  /** Maximum number of wallets kept per board. */
+  /** Maximum number of wallets kept per board (top 10 shown on the home page, top 100 on the detail page). */
   limit: number;
   /** Valid trades captured in the window. */
   tradeCount: number;
@@ -152,7 +152,7 @@ export interface HolderRankEntry {
   valueSol: number | null;
 }
 
-/** Top $V2EX holders among V2EX bound wallets. */
+/** Top $V2EX holders among V2EX bound wallets (up to 100 on the detail page). */
 export interface HolderLeaderboard {
   /** Maximum number of wallets kept on the board. */
   limit: number;
